@@ -99,9 +99,24 @@ enum GwmCrypto {
             throw GwmCryptoError.message("G_A keyId 非法")
         }
         let startIdx = text.index(text.startIndex, offsetBy: 3)
-        let b64 = String(text[startIdx..<comma]).components(separatedBy: .whitespacesAndNewlines).joined()
-        guard let payload = Data(base64Encoded: b64), payload.count >= 32, payload.count % 16 == 0 else {
-            throw GwmCryptoError.message("G_A 载荷长度或 Base64 异常")
+        // Android's android.util.Base64.decode(..., Base64.DEFAULT) tolerates missing '=' padding,
+        // URL-safe '-'/'_' alphabet and stray characters; Apple's Data(base64Encoded:) is strict by default.
+        // Normalize to padded standard Base64 before decoding so iOS matches Android behavior.
+        var b64 = String(text[startIdx..<comma])
+        b64 = String(b64.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.map { Character($0) })
+        b64 = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.hasSuffix("=") { b64.removeLast() }
+        let rem = b64.count % 4
+        if rem == 1 {
+            // A base64 quantum cannot be a single character: drop trailing incomplete char if any.
+            b64.removeLast()
+        }
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let payload = Data(base64Encoded: b64, options: [.ignoreUnknownCharacters]) else {
+            throw GwmCryptoError.message("G_A Base64 解码失败 (字符数 \(b64.count))")
+        }
+        guard payload.count >= 32, payload.count % 16 == 0 else {
+            throw GwmCryptoError.message("G_A 载荷字节数异常 (\(payload.count) 字节, b64长 \(b64.count))")
         }
         let magic = String(data: payload.prefix(8), encoding: .utf8) ?? ""
         guard magic == "Salted__" else { throw GwmCryptoError.message("G_A 魔数不是 Salted__") }
