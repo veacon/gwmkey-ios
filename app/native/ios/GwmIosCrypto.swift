@@ -99,24 +99,13 @@ enum GwmCrypto {
             throw GwmCryptoError.message("G_A keyId 非法")
         }
         let startIdx = text.index(text.startIndex, offsetBy: 3)
-        // Android's android.util.Base64.decode(..., Base64.DEFAULT) tolerates missing '=' padding,
-        // URL-safe '-'/'_' alphabet and stray characters; Apple's Data(base64Encoded:) is strict by default.
-        // Normalize to padded standard Base64 before decoding so iOS matches Android behavior.
-        var b64 = String(text[startIdx..<comma])
-        b64 = String(b64.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.map { Character($0) })
-        b64 = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        while b64.hasSuffix("=") { b64.removeLast() }
-        let rem = b64.count % 4
-        if rem == 1 {
-            // A base64 quantum cannot be a single character: drop trailing incomplete char if any.
-            b64.removeLast()
-        }
-        while b64.count % 4 != 0 { b64 += "=" }
-        guard let payload = Data(base64Encoded: b64, options: [.ignoreUnknownCharacters]) else {
-            throw GwmCryptoError.message("G_A Base64 解码失败 (字符数 \(b64.count))")
-        }
+        let rawBody = String(text[startIdx..<comma])
+        // Pure Swift Base64 decoder: never fails on '=' placement, missing padding, URL-safe chars or
+        // whitespace (Foundation Data(base64Encoded:) returned nil on iOS 27 for a 2496-char string).
+        let (payload, badChars) = GwmCrypto.decodeBase64Lenient(rawBody)
         guard payload.count >= 32, payload.count % 16 == 0 else {
-            throw GwmCryptoError.message("G_A 载荷字节数异常 (\(payload.count) 字节, b64长 \(b64.count))")
+            let badDesc = badChars.prefix(8).map { String(format: "0x%02X", $0) }.joined(separator: ",")
+            throw GwmCryptoError.message("G_A 载荷字节数异常 (\(payload.count)B, 原串\(rawBody.count)字符, 非字母表字符[\(badDesc)])")
         }
         let magic = String(data: payload.prefix(8), encoding: .utf8) ?? ""
         guard magic == "Salted__" else { throw GwmCryptoError.message("G_A 魔数不是 Salted__") }
@@ -142,6 +131,45 @@ enum GwmCrypto {
             throw GwmCryptoError.message("G_A 解密失败")
         }
         return result
+    }
+
+    /// Decode Base64 ignoring '=', whitespace and non-alphabet characters; maps '-'->62 and '_'->63.
+    static func decodeBase64Lenient(_ raw: String) -> (Data, [UInt32]) {
+        var out = Data(capacity: raw.count * 3 / 4)
+        var badChars: [UInt32] = []
+        var acc = 0
+        var bits = 0
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v > 127 { if badChars.count < 16 { badChars.append(v) }; continue }
+            let c = UInt8(v)
+            var val = -1
+            switch c {
+            case 65...90: val = Int(c) - 65
+            case 97...122: val = Int(c) - 97 + 26
+            case 48...57: val = Int(c) - 48 + 52
+            case 43: val = 62          // '+'
+            case 47: val = 63          // '/'
+            case 45: val = 62          // '-' url-safe
+            case 95: val = 63          // '_' url-safe
+            default: break
+            }
+            if val < 0 {
+                // Skip '=', whitespace and record what non-alphabet characters appeared.
+                if c != 61 && c != 32 && c != 9 && c != 10 && c != 13 && badChars.count < 16 {
+                    badChars.append(UInt32(c))
+                }
+                continue
+            }
+            acc = (acc << 6) | val
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.append(UInt8((acc >> bits) & 0xff))
+                acc &= (1 << bits) - 1
+            }
+        }
+        return (out, badChars)
     }
 
     // ------------------------------------------------------ Java-compatible encoding
