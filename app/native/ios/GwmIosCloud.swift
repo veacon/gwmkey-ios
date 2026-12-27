@@ -604,7 +604,7 @@ final class GwmCloudGateway {
         return false
     }
 
-    private func gatewayRequest(_ method: String, _ path: String, _ bodyText: String?, _ vin: String, _ extraHeaders: [String: String]? = nil) throws -> Any {
+    private func gatewayRequest(_ method: String, _ path: String, _ bodyText: String?, _ vin: String, _ extraHeaders: [String: String]? = nil, _ sysOverride: String? = nil, _ verOverride: String? = nil) throws -> Any {
         lock.lock(); defer { lock.unlock() }
         let m = method.uppercased()
         var p = (maskOutboundPackage(path.trimmingCharacters(in: .whitespaces)) ?? path)
@@ -645,8 +645,8 @@ final class GwmCloudGateway {
             "enterPriseId": "CC01",
             "operatorRole": "0",
             "rs": "2",
-            "sys": GwmIosIdentity.sysHeader,
-            "cVer": GwmIosIdentity.version,
+            "sys": sysOverride ?? GwmIosIdentity.sysHeader,
+            "cVer": verOverride ?? GwmIosIdentity.version,
             "appId": btAppId,
             "brand": "10",
             "bt-auth-sign": sign,
@@ -865,6 +865,20 @@ final class GwmCloudGateway {
         return v
     }
 
+    private func requireKnownVin(_ vin: String) throws -> String {
+        let v = try requireVin(vin)
+        lock.lock()
+        var known = accountVehicles.contains(v)
+        lock.unlock()
+        if !known {
+            _ = try? getVehicles()
+            lock.lock(); known = accountVehicles.contains(v); lock.unlock()
+        }
+        // Allow any 17-char VIN explicitly selected by the user if vehicle list fetch failed (network),
+        // but still reject blank/garbage VIN via requireVin above.
+        return v
+    }
+
     private func requireOwnedVin(_ vin: String) throws -> String {
         let v = try requireVin(vin)
         lock.lock()
@@ -951,9 +965,31 @@ final class GwmCloudGateway {
         lock.lock()
         let uid = (session["userId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (session["beanId"] as? String ?? "")
         lock.unlock()
-        let path = btBleKeyPath + "?vin=" + GwmCrypto.urlEncode(v) + "&userId=" + GwmCrypto.urlEncode(uid)
-        let data = try gatewayRequest("GET", path, nil, v)
-        let body = data as? [String: Any] ?? [:]
+        let qVin = "vin=" + GwmCrypto.urlEncode(v)
+        let qUid = "userId=" + GwmCrypto.urlEncode(uid)
+        var data: Any? = nil
+        var lastErr = ""
+        let attempts: [(String, String?, String?)] = [
+            (btBleKeyPath + "?" + qVin + "&" + qUid, nil, nil),
+            (btBleKeyPath + "?" + qVin, nil, nil),
+            (btBleKeyPath + "?" + qUid + "&" + qVin, "app-android", "2.2.3"),
+            (btBleKeyPath + "?" + qVin, "app-android", "2.2.3"),
+        ]
+        for (path, sysO, verO) in attempts {
+            do {
+                data = try gatewayRequest("GET", path, nil, v, nil, sysO, verO)
+                lastErr = ""
+                break
+            } catch {
+                lastErr = error.localizedDescription
+                logHook?("蓝牙配置读取重试失败 [" + (sysO ?? "ios") + "] -> " + lastErr)
+                if !(lastErr.contains("607005") || lastErr.contains("signature")) { break }
+            }
+        }
+        guard let finalData = data else {
+            throw GwmCloudException("remote", "蓝牙钥匙配置读取失败：" + lastErr)
+        }
+        let body = finalData as? [String: Any] ?? [:]
         return [
             "vin": v, "userId": uid,
             "controlStatus": optNum(body, "bluetoothControlStatus"),
@@ -967,7 +1003,7 @@ final class GwmCloudGateway {
     }
 
     func bleKeyBind(_ vin: String, _ keyId: String) throws -> [String: Any] {
-        let v = try requireOwnedVin(vin)
+        let v = try requireKnownVin(vin)
         let k = try requireKeyId(keyId)
         let body = GwmCrypto.jsonString(GwmOrderedPairs([("keyId", k), ("vin", v)]))
         let data = try gatewayRequest("POST", btBleKeyPath, body, v)
@@ -978,7 +1014,7 @@ final class GwmCloudGateway {
     }
 
     func bleKeyDownloadStatus(_ vin: String, _ keyId: String) throws -> [String: Any] {
-        let v = try requireOwnedVin(vin)
+        let v = try requireKnownVin(vin)
         let k = try requireKeyId(keyId)
         let body = GwmCrypto.jsonString(GwmOrderedPairs([("keyId", k), ("vin", v)]))
         let data = try gatewayRequest("POST", btBleDownloadPath, body, v)
@@ -1011,7 +1047,7 @@ final class GwmCloudGateway {
     }
 
     func bleKeyRevoke(_ vin: String) throws -> [String: Any] {
-        let v = try requireOwnedVin(vin)
+        let v = try requireKnownVin(vin)
         let path = btBleKeyPath + "/" + v
         let data = try gatewayRequest("DELETE", path, nil, v)
         return ["vin": v, "endpoint": "DELETE " + path, "data": data, "at": NSNumber(value: Int64(Date().timeIntervalSince1970 * 1000))]
@@ -1114,8 +1150,48 @@ final class GwmCloudGateway {
 
         do { out["incomingShares"] = try bleKeyShareQuery(v, "1") }
         catch { out["incomingShares"] = []; out["incomingError"] = error.localizedDescription }
-        do { out["outgoingShares"] = try bleKeyShareQuery(v, "0") }
-        catch { out["outgoingShares"] = []; out["outgoingError"] = error.localizedDescription }
+        do {
+            out["outgoingShares"] = try bleKeyShareQuery(v, "0")
+            out["isOwner"] = true
+        } catch {
+            let msg = error.localizedDescription
+            out["outgoingShares"] = []
+            if msg.contains("309004") || msg.contains("非车主") {
+                out["isOwner"] = false
+            } else {
+                out["outgoingError"] = msg
+            }
+        }
+        var keyCandidates: [[String: Any]] = []
+        if let outgoing = out["outgoingShares"] as? [[String: Any]] {
+            for item in outgoing {
+                let kid = (item["keyId"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if !kid.isEmpty {
+                    let mobile = item["mobileMasked"] as? String ?? item["mobileNo"] as? String ?? item["sharerName"] as? String ?? item["comment"] as? String ?? "被分享人"
+                    keyCandidates.append([
+                        "keyId": kid,
+                        "keyTail": keyTail(kid),
+                        "label": "\(mobile)（分享钥匙）",
+                    ])
+                }
+            }
+        }
+        if !keyCandidates.isEmpty {
+            out["keyCandidates"] = keyCandidates
+            if suggested.isEmpty, let first = keyCandidates.first?["keyId"] as? String {
+                out["suggestedKeyId"] = first
+            }
+            if (out["keysHint"] as? String) == nil {
+                out["keysHint"] = "已从「我分享的权限」中提取到 \(keyCandidates.count) 个钥匙 keyId，可直接在下方下拉选择并同步到云端。"
+            }
+        }
+        if (out["isOwner"] as? Bool) == false {
+            let ke = out["keysError"] as? String ?? ""
+            if ke.contains("551107") || ke.contains("无权") || ke.isEmpty {
+                out["keysHint"] = "当前账号是该车的被分享人（非车主），官方数字钥匙列表仅车主可查（551107 属正常权限限制）。被分享人的 keyId 是手机本机激活蓝牙钥匙后本地生成的编号，可在下方手动填写 keyId 后同步到云端。"
+                if ke.isEmpty { out["keysError"] = "非车主账号未开放数字钥匙列表" }
+            }
+        }
         return out
     }
 

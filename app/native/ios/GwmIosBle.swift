@@ -58,6 +58,9 @@ final class GwmIosBle: NSObject {
     private var sessionCipher = Data()
     private var lastPairCode = ""
     private var pairCodeAt: Int64 = 0
+    private var rawRxLog: [String] = []
+    private var pairChar: CBCharacteristic?
+    private var rawSeq = 0
 
     private var scanWork: DispatchWorkItem?
     private var connectWork: DispatchWorkItem?
@@ -311,7 +314,7 @@ final class GwmIosBle: NSObject {
             "key": key, "keyDetail": keyDetail, "keyAuthenticated": key == "AUTHENTICATED" && channelReady,
             "channelReady": channelReady, "mtu": mtu, "materialReady": !authCipher.isEmpty,
             "devices": devices, "lastAnswer": lastAnswer ?? NSNull(), "protocolLog": protocolLogs,
-            "pairCode": lastPairCode, "pairCodeAt": NSNumber(value: pairCodeAt),
+            "pairCode": lastPairCode, "pairCodeAt": NSNumber(value: pairCodeAt), "rawRxLog": rawRxLog,
         ]
     }
 
@@ -351,7 +354,7 @@ final class GwmIosBle: NSObject {
         serialCounter = (serialCounter + 1) & 0xffff
         let packets = splitPackets(msgId, serial, body)
         writeQueue.append(contentsOf: packets)
-        addLog("tx", "发送 msgId=\(msgId) serial=\(serial) len=\(body.count) packets=\(packets.count) hex=\(GwmIosBle.hex(body))")
+        addLog("tx", "发送 msgId=\(msgId) serial=\(serial) len=\(body.count) packets=\(packets.count) bodyHex=\(GwmIosBle.hex(body)) wireHex=\(packets.map { GwmIosBle.hex($0) }.joined(separator: " | "))")
         drainOneWrite()
     }
 
@@ -383,8 +386,8 @@ final class GwmIosBle: NSObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.writeInFlight else { return }
             self.writeInFlight = false
-            self.writeQueue.removeAll()
-            self.addLog("error", "BLE 写入超时，已清空写队列")
+            self.addLog("error", "BLE 写入超时（可能正在等待系统配对加密），跳过当前包")
+            self.drainOneWrite()
             self.emit()
         }
         writeWatchdog = work
@@ -433,8 +436,26 @@ final class GwmIosBle: NSObject {
         }
     }
 
-    private func receiveBytes(_ data: Data) {
+    private func propertiesDesc(_ ch: CBCharacteristic) -> String {
+        var parts: [String] = []
+        if ch.properties.contains(.read) { parts.append("R") }
+        if ch.properties.contains(.write) { parts.append("W") }
+        if ch.properties.contains(.writeWithoutResponse) { parts.append("Wn") }
+        if ch.properties.contains(.notify) { parts.append("N") }
+        if ch.properties.contains(.indicate) { parts.append("I") }
+        return parts.joined(separator: "/")
+    }
+
+    private func receiveBytes(_ data: Data, source: String = "fff2") {
         detectPairCodeInBytes(data)
+        rawSeq += 1
+        rawRxLog.append("#\(rawSeq) [\(source)] \(GwmIosBle.hex(data)) (len=\(data.count))")
+        if rawRxLog.count > 80 { rawRxLog.removeFirst(rawRxLog.count - 80) }
+        if source != "fff2" {
+            addLog("rx", "特征 \(source) 数据 len=\(data.count) hex=\(GwmIosBle.hex(data))")
+            emit()
+            return
+        }
         if data == lastRxData && Date().timeIntervalSince(lastRxAt) < 0.12 { return }
         lastRxData = data; lastRxAt = Date()
         rxBuffer.append(data)
@@ -668,33 +689,67 @@ extension GwmIosBle: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        let e = error as NSError?
+        addLog("error", "GATT 连接失败 (\(e?.domain ?? "") code=\(e?.code ?? 0)): \(e?.localizedDescription ?? "")")
         releasePeripheral()
-        updateLink("CONNECT_FAILED", error?.localizedDescription ?? "GATT 连接失败")
+        keyDetail = "GATT 连接失败：" + (e?.localizedDescription ?? "未知错误")
+        updateLink("CONNECT_FAILED", e?.localizedDescription ?? "GATT 连接失败")
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let wasUser = target == nil
+        let e = error as NSError?
         releasePeripheral()
         key = "WAITING_AUTHORIZATION"
-        keyDetail = "链路未连接"
-        updateLink(wasUser ? "DISCONNECTED" : "LINK_LOST", error?.localizedDescription ?? "")
+        if wasUser {
+            keyDetail = "已主动断开蓝牙钥匙连接"
+            updateLink("DISCONNECTED", "")
+            return
+        }
+        if let e = e {
+            addLog("error", "GATT 对端断开 (domain=\(e.domain) code=\(e.code)): \(e.localizedDescription)")
+            keyDetail = "蓝牙连接被车端断开（多为配对未完成或超时）：" + e.localizedDescription + "。完成系统蓝牙配对后再连接。"
+        } else {
+            addLog("error", "GATT 对端断开（无 NSError，通常是车端主动关闭连接或未完成加密配对）")
+            keyDetail = "车端主动断开蓝牙连接：若弹出系统配对框请尽快输入配对码完成配对"
+        }
+        updateLink("LINK_LOST", "encryption_or_pairing")
     }
 }
 
 extension GwmIosBle: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard target != nil else { return }
-        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == GwmIosBle.serviceUUID }) else {
+        guard error == nil, let services = peripheral.services, !services.isEmpty else {
             keyDetail = "未找到蓝牙钥匙服务 fff0"
-            addLog("error", keyDetail)
+            addLog("error", keyDetail + " err=" + (error?.localizedDescription ?? ""))
             updateLink(phase, "SERVICE_NOT_FOUND")
             return
         }
-        peripheral.discoverCharacteristics([GwmIosBle.writeUUID, GwmIosBle.notifyUUID], for: service)
+        addLog("info", "GATT 服务列表: " + services.map { $0.uuid.uuidString }.joined(separator: ", "))
+        let pairSvcUUID = CBUUID(string: "ffe0")
+        for svc in services where svc.uuid == GwmIosBle.serviceUUID || svc.uuid == pairSvcUUID {
+            peripheral.discoverCharacteristics(nil, for: svc)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard error == nil, let chars = service.characteristics else { return }
+        addLog("info", "服务 \(service.uuid.uuidString) 特征: " + chars.map { "\($0.uuid.uuidString)(\(propertiesDesc($0)))" }.joined(separator: ", "))
+        if service.uuid.uuidString.uppercased().hasPrefix("FFE0") {
+            let pc = chars.first(where: { $0.uuid.uuidString.uppercased().hasPrefix("FFE1") })
+            pairChar = pc
+            if let pc = pc {
+                if pc.properties.contains(.notify) || pc.properties.contains(.indicate) {
+                    peripheral.setNotifyValue(true, for: pc)
+                    addLog("info", "已订阅配对状态特征 ffe1 通知")
+                }
+                if pc.properties.contains(.read) {
+                    peripheral.readValue(for: pc)
+                }
+            }
+            return
+        }
         writeChar = chars.first(where: { $0.uuid == GwmIosBle.writeUUID })
         notifyChar = chars.first(where: { $0.uuid == GwmIosBle.notifyUUID })
         guard writeChar != nil, let nc = notifyChar else {
@@ -721,8 +776,18 @@ extension GwmIosBle: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        if let e = error { addLog("error", "BLE 写入失败: " + e.localizedDescription) }
         writeInFlight = false
+        if let e = error as NSError? {
+            addLog("error", "BLE 写入失败: \(e.localizedDescription) (domain=\(e.domain) code=\(e.code))")
+            let desc = e.localizedDescription
+            if desc.localizedCaseInsensitiveContains("encryption") || desc.localizedCaseInsensitiveContains("encrypt") || e.code == 5 || e.code == 15 {
+                key = "WAITING_AUTHORIZATION"
+                keyDetail = "车端要求已配对的蓝牙加密链路（Encryption insufficient）：请在 iOS 系统「蓝牙配对请求」弹窗中输入本机当前配对码完成配对后重连"
+            } else {
+                keyDetail = "蓝牙写入失败：" + desc
+            }
+            emit()
+        }
         drainOneWrite()
     }
 
@@ -731,7 +796,12 @@ extension GwmIosBle: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let value = characteristic.value else { return }
-        receiveBytes(value)
+        if let e = error {
+            addLog("error", "读取特征 \(characteristic.uuid.uuidString) 失败: \(e.localizedDescription)")
+            return
+        }
+        guard let value = characteristic.value else { return }
+        let src = characteristic.uuid == pairChar?.uuid ? "ffe1" : (characteristic.uuid == GwmIosBle.notifyUUID ? "fff2" : characteristic.uuid.uuidString)
+        receiveBytes(value, source: src)
     }
 }

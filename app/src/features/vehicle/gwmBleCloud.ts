@@ -45,6 +45,9 @@ export type BleOverview = {
   configError?: string;
   keys: BleCloudKey[];
   keysError?: string;
+  keysHint?: string;
+  keyCandidates?: Array<{ keyId: string; keyTail?: string; label: string }>;
+  isOwner?: boolean;
   suggestedKeyId: string;
   incomingShares: BleShareItem[];
   incomingError?: string;
@@ -197,6 +200,9 @@ export function normalizeOverview(raw: unknown): BleOverview {
     ...(r.configError ? { configError: strOf(r.configError) } : {}),
     keys,
     ...(r.keysError ? { keysError: strOf(r.keysError) } : {}),
+    ...(r.keysHint ? { keysHint: strOf(r.keysHint) } : {}),
+    ...(Array.isArray(r.keyCandidates) ? { keyCandidates: (r.keyCandidates as Record<string, unknown>[]).filter(k => typeof k.keyId === 'string' && k.keyId.length > 0).map(k => ({ keyId: String(k.keyId), keyTail: typeof k.keyTail === 'string' ? k.keyTail : '', label: typeof k.label === 'string' ? k.label : '钥匙' })) } : {}),
+    ...(typeof r.isOwner === 'boolean' ? { isOwner: r.isOwner } : {}),
     suggestedKeyId: strOf(r.suggestedKeyId),
     incomingShares: parseShares(r.incomingShares),
     ...(r.incomingError ? { incomingError: strOf(r.incomingError) } : {}),

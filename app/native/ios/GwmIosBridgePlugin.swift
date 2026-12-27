@@ -20,11 +20,12 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     private var logLines: [String] = []
     private var lastBleLogAt: Int64 = 0
 
-    private func appendLog(_ line: String) {
+    private func appendLog(_ line: String, atMs: Int64? = nil) {
         logLock.lock()
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
-        logLines.append("[\(f.string(from: Date()))] " + line)
+        let date = atMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000.0) } ?? Date()
+        logLines.append("[\(f.string(from: date))] " + line)
         while logLines.count > 500 { logLines.removeFirst() }
         logLock.unlock()
     }
@@ -44,7 +45,19 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             "时间: \(ISO8601DateFormatter().string(from: Date()))",
             "---------------- 以下为运行记录 ----------------",
         ].joined(separator: "\n")
-        return header + "\n" + lines.joined(separator: "\n")
+        var extra: [String] = []
+        let snap = ble.snapshot()
+        extra.append("---------------- BLE 协议日志完整快照（直取原生，不按时间戳过滤） ----------------")
+        for item in (snap["protocolLog"] as? [[String: Any]] ?? []) {
+            let dir = item["dir"] as? String ?? "info"
+            let text = item["text"] as? String ?? ""
+            extra.append("BLE [\(dir)] \(text)")
+        }
+        extra.append("---------------- BLE fff2/ffe1 原始接收字节流（hex） ----------------")
+        let raws = (snap["rawRxLog"] as? [String]) ?? []
+        if raws.isEmpty { extra.append("（本次会话尚未收到 BLE 原始字节）") }
+        extra.append(contentsOf: raws)
+        return header + "\n" + lines.joined(separator: "\n") + "\n" + extra.joined(separator: "\n")
     }
 
     private func topViewController() -> UIViewController? {
@@ -84,8 +97,9 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                     for item in fresh {
                         let dir = item["dir"] as? String ?? "info"
                         let text = item["text"] as? String ?? ""
-                        self.appendLog("BLE [\(dir)] \(text)")
-                        newestAt = max(newestAt, (item["at"] as? NSNumber)?.int64Value ?? 0)
+                        let ms = (item["at"] as? NSNumber)?.int64Value
+                        self.appendLog("BLE [\(dir)] \(text)", atMs: ms)
+                        newestAt = max(newestAt, ms ?? 0)
                     }
                     self.lastBleLogAt = newestAt
                 }

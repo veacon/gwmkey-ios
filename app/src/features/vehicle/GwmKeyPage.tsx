@@ -211,7 +211,14 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   const busy = cloudState.busy !== null;
   const targetVehicle = cars.find(v => v.vin === effectiveVin);
   const vehicleTitle = targetVehicle?.nickname || targetVehicle?.seriesName || targetVehicle?.modelName || displayName || (effectiveVin ? `车辆 ${effectiveVin.slice(-4)}` : '蓝牙钥匙');
-  const sortedDevices = [...devices].sort((a, b) => Number(b.name.toUpperCase().startsWith('GWM')) - Number(a.name.toUpperCase().startsWith('GWM')));
+  const vinSuffix12 = effectiveVin ? effectiveVin.slice(-12).toUpperCase() : '';
+  const deviceRank = (name: string) => {
+    const n = name.toUpperCase();
+    if (vinSuffix12 && n.includes(vinSuffix12)) return 0;
+    if (n.startsWith('GWM')) return 1;
+    return 2;
+  };
+  const sortedDevices = [...devices].sort((a, b) => deviceRank(a.name) - deviceRank(b.name) || (b.rssi ?? -200) - (a.rssi ?? -200));
 
   return <div className="gwm-key-sections">
       <section className="gwm-overview" aria-labelledby="gwm-vehicle-title">
@@ -270,12 +277,14 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
 
             <div className="gwm-sub-block">
               <div className="gwm-sub-title">钥匙编号（keyId）</div>
-              {ov && ov.keys.length > 0 ? <label className="gwm-field">
-                <span>从账号数字钥匙列表选择（{ov.keys.length} 把）</span>
+              {ov && (ov.keys.length > 0 || (ov.keyCandidates?.length ?? 0) > 0) ? <label className="gwm-field">
+                <span>选择钥匙 keyId（共 {ov.keys.length + (ov.keyCandidates?.length ?? 0)} 项）</span>
                 <select value={selectedKeyId} onChange={e => { setSelectedKeyId(e.target.value); setManualKeyId(''); }}>
-                  {ov.keys.map(k => <option key={k.keyId} value={k.keyId}>尾号 {k.keyTail}{k.keyType != null ? ` · 类型 ${k.keyType}` : ''}{k.statusInServer != null ? ` · 状态 ${k.statusInServer}` : ''}</option>)}
+                  {ov.keys.map(k => <option key={k.keyId} value={k.keyId}>数字钥匙尾号 {k.keyTail}{k.keyType != null ? ` · 类型 ${k.keyType}` : ''}{k.statusInServer != null ? ` · 状态 ${k.statusInServer}` : ''}</option>)}
+                  {(ov.keyCandidates ?? []).filter(c => !ov.keys.some(dk => dk.keyId === c.keyId)).map(c => <option key={c.keyId} value={c.keyId}>{c.label} · 尾号 {c.keyTail || c.keyId.slice(-4)}</option>)}
                 </select>
-              </label> : <p className="gwm-muted">{ov?.keysError ? `数字钥匙列表读取失败：${ov.keysError}` : '当前账号未返回数字钥匙列表项，可手动输入钥匙 keyId。'}</p>}
+              </label> : <p className="gwm-muted">{ov?.keysHint ? <><span>{ov.keysHint}</span>{ov.keysError && <><br /><small style={{ opacity: 0.7 }}>{ov.keysError}</small></>}</> : (ov?.keysError ? `数字钥匙列表读取失败：${ov.keysError}` : '当前账号未返回数字钥匙列表项，可手动输入钥匙 keyId。')}</p>}
+              {ov?.keysHint && ov.keyCandidates && ov.keyCandidates.length > 0 && <p className="gwm-muted" style={{ fontSize: 11.5 }}>{ov.keysHint}</p>}
               <label className="gwm-field"><span>手动指定 keyId（优先于下拉选择）</span>
                 <input type="text" value={manualKeyId} placeholder={selectedKeyId ? `当前选择：…${selectedKeyId.slice(-4)}` : '输入蓝牙钥匙 keyId'} autoCapitalize="off" autoCorrect="off"
                   onChange={e => setManualKeyId(e.target.value)} />
@@ -427,7 +436,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
           <p className="gwm-muted">车钥匙广播名通常为 “GWM” + VIN 尾号。点击连接会自动发现 fff0 服务并订阅 fff2 通知。</p>
           {sortedDevices.map(item => <div className="gwm-device-row" key={item.id}>
             <span className="gwm-device-icon"><Icon name="bluetooth" size={19} /></span>
-            <span className="gwm-device-name"><b>{item.name}{item.name.toUpperCase().startsWith('GWM') ? ' · 疑似车钥匙' : ''}</b><small>{item.rssi == null ? '' : `信号 ${item.rssi} dBm`}</small></span>
+            <span className="gwm-device-name"><b>{item.name}{deviceRank(item.name) === 0 ? ' · 本车钥匙' : (item.name.toUpperCase().startsWith('GWM') ? ' · 疑似车钥匙' : '')}</b><small>{item.rssi == null ? '' : `信号 ${item.rssi} dBm`}</small></span>
             <button type="button" disabled={phase === 'connecting'} onClick={() => void gwmKeySession.connect(item)}>连接</button>
           </div>)}
         </div>}
