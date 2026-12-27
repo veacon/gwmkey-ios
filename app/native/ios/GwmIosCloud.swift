@@ -982,7 +982,7 @@ final class GwmCloudGateway {
                 break
             } catch {
                 lastErr = error.localizedDescription
-                logHook?("蓝牙配置读取重试失败 [" + (sysO ?? "ios") + "] -> " + lastErr)
+                onLog?("蓝牙配置读取重试 [" + (sysO ?? "ios") + "] -> " + lastErr)
                 if !(lastErr.contains("607005") || lastErr.contains("signature")) { break }
             }
         }
@@ -1132,7 +1132,15 @@ final class GwmCloudGateway {
             "fetchedAt": NSNumber(value: Int64(Date().timeIntervalSince1970 * 1000)),
         ]
         do { out["config"] = try bleKeyConfig(v) }
-        catch { out["config"] = NSNull(); out["configError"] = error.localizedDescription }
+        catch {
+            out["config"] = NSNull()
+            let msg = error.localizedDescription
+            if msg.contains("607005") {
+                out["configError"] = "官方 bluetooth/key 为非车主分享状态查询接口，车主账号返回 607005 不影响下方钥匙编号下发与分享操作（" + msg + "）"
+            } else {
+                out["configError"] = msg
+            }
+        }
 
         var keys: [Any] = []
         var suggested = ""

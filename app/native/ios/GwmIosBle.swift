@@ -414,26 +414,23 @@ final class GwmIosBle: NSObject {
         sendVerifyRandom()
     }
 
-    private func detectPairCodeInBytes(_ data: Data) {
-        // Map non-printable bytes to spaces and look for a standalone 6-digit code (e.g. 562088).
-        let printable = data.map { b -> Character in (b >= 32 && b <= 126) ? Character(UnicodeScalar(b)) : " " }
-        let text = String(printable)
-        guard let regex = try? NSRegularExpression(pattern: "(?<![0-9])[0-9]{6}(?![0-9])") else { return }
-        let range = NSRange(text.startIndex..., in: text)
-        let matches = regex.matches(in: text, options: [], range: range)
-        for m in matches.reversed() {
-            guard let r = Range(m.range, in: text) else { continue }
-            let code = String(text[r])
-            if code == "000000" { continue }
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            // Ignore duplicate re-reports of the exact same code within 15 seconds.
-            if code == lastPairCode && nowMs - pairCodeAt < 15_000 { return }
-            lastPairCode = code
-            pairCodeAt = nowMs
-            addLog("info", "检测到疑似 6 位蓝牙配对码: \(code)（若系统弹窗要求输入配对码可填入尝试）")
-            emit()
-            return
+    private func detectPairCodeInBytes(_ data: Data, source: String) {
+        // Conservative pairing-code hint: ONLY on pairing characteristic ffe1 or standalone 6-digit ASCII payload.
+        // Never match digits embedded inside a VIN (e.g. GWM5A50RH060345 contains 060345).
+        let text = String(data: data, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var candidate: String? = nil
+        if source == "ffe1", text.count == 6, text.allSatisfy({ $0.isNumber }), text != "000000" {
+            candidate = text
+        } else if text.count == 6, text.allSatisfy({ $0.isNumber }), text != "000000" {
+            candidate = text
         }
+        guard let code = candidate else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if code == lastPairCode && nowMs - pairCodeAt < 20_000 { return }
+        lastPairCode = code
+        pairCodeAt = nowMs
+        addLog("info", "配对通道 \(source) 收到 6 位候选码: \(code)")
+        emit()
     }
 
     private func propertiesDesc(_ ch: CBCharacteristic) -> String {
@@ -447,10 +444,12 @@ final class GwmIosBle: NSObject {
     }
 
     private func receiveBytes(_ data: Data, source: String = "fff2") {
-        detectPairCodeInBytes(data)
+        detectPairCodeInBytes(data, source: source)
         rawSeq += 1
-        rawRxLog.append("#\(rawSeq) [\(source)] \(GwmIosBle.hex(data)) (len=\(data.count))")
+        let hexStr = GwmIosBle.hex(data)
+        rawRxLog.append("#\(rawSeq) [\(source)] \(hexStr) (len=\(data.count))")
         if rawRxLog.count > 80 { rawRxLog.removeFirst(rawRxLog.count - 80) }
+        addLog("rx", "原始接收 [\(source)] len=\(data.count) hex=\(hexStr)")
         if source != "fff2" {
             addLog("rx", "特征 \(source) 数据 len=\(data.count) hex=\(GwmIosBle.hex(data))")
             emit()
@@ -487,8 +486,26 @@ final class GwmIosBle: NSObject {
                 }
                 rxSegments.removeAll(); rxAssembling = false; rxMsgId = -1
             default:
-                addLog("rx", "未知分包标记 0x\(String(format: "%02x", unicode))，按单帧处理")
-                deliverComplete(msgId, body)
+                addLog("error", "帧头解析疑似错位（byte3=0x\(String(format: "%02x", unicode))，bodyLen=\(bodyLen)），已保留原始 hex，尝试重新对齐下一帧头")
+                // Do not trust the bogus bodyLen; search forward for a plausible header (0x90 or known msgId, valid unicode, sane len)
+                let all = [UInt8](rxBuffer)
+                var resyncAt = -1
+                for idx in 1..<(all.count >= 6 ? all.count - 5 : 1) {
+                    let u = all[idx + 3]
+                    let bl = Int(all[idx + 4]) << 8 | Int(all[idx + 5])
+                    let validU = (u == 0x9F || u == 0xF0 || u == 0x00 || u == 0x01)
+                    if validU && bl >= 0 && bl <= 1024 && idx + 6 + bl <= all.count && (all[idx] == 0x90 || all[idx] == 0xFF) {
+                        resyncAt = idx
+                        break
+                    }
+                }
+                if resyncAt > 0 {
+                    rxBuffer.removeFirst(resyncAt)
+                    continue
+                } else {
+                    rxBuffer.removeAll()
+                    break
+                }
             }
         }
     }
