@@ -179,7 +179,7 @@ enum GwmCrypto {
         }
         if let pairs = value as? GwmOrderedPairs {
             var parts: [String] = []
-            for (k, v) in pairs { parts.append("\(quote(k)):\(jsonString(v))") }
+            for (k, v) in pairs.items { parts.append("\(quote(k)):\(jsonString(v))") }
             return "{" + parts.joined(separator: ",") + "}"
         }
         if let arr = value as? [Any] {
