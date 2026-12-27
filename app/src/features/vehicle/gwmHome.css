@@ -177,3 +177,21 @@
 .gwm-place-row button:disabled { opacity: .5; }
 .gwm-address .btn { margin-top: 8px; width: 100%; }
 .gwm-address p[role=alert] { color: var(--danger-ink); margin: 10px 20px; }
+
+/* Dark theme hero parity: LeapMore switches hero sky via [data-night-sky], which GwmHome does not set. */
+html[data-theme="dark"] .gwm-dashboard {
+  background: var(--bg);
+}
+html[data-theme="dark"] .gwm-dashboard .hero {
+  background: linear-gradient(#0d1728, #132238 46%, var(--night-floor) 68%, var(--bg) 92%, var(--bg));
+}
+html[data-theme="dark"] .gwm-dashboard :is(.hero-top, .hero-metrics) {
+  --home-ink: #e1ecf7; --icon-outline: #d4dfe9; --sky-ok: #65e3a0; --sky-fuel: #ffca58;
+  color: #edf3f8; text-shadow: 0 1px 4px #061225aa;
+}
+html[data-theme="dark"] .gwm-dashboard .hero-state { color: #edf3f8; }
+html[data-theme="dark"] .gwm-dashboard .gwm-sync {
+  background: rgba(138, 192, 250, .14); color: #9cc8ff;
+  border: 1px solid rgba(138, 192, 250, .3); text-shadow: none;
+}
+html[data-theme="dark"] .gwm-dashboard .act-label { color: var(--text); }

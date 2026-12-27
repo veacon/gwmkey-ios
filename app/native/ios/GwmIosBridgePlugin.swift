@@ -16,10 +16,80 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     private let busyLock = NSLock()
     private var cloudBusy = false
 
+    private let logLock = NSLock()
+    private var logLines: [String] = []
+    private var lastBleLogAt: Int64 = 0
+
+    private func appendLog(_ line: String) {
+        logLock.lock()
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        logLines.append("[\(f.string(from: Date()))] " + line)
+        while logLines.count > 500 { logLines.removeFirst() }
+        logLock.unlock()
+    }
+
+    private func buildFullLogText() -> String {
+        logLock.lock()
+        let lines = logLines
+        logLock.unlock()
+        let dev = UIDevice.current
+        let infoPlist = Bundle.main.infoDictionary ?? [:]
+        let appVer = (infoPlist["CFBundleShortVersionString"] as? String) ?? ""
+        let appBuild = (infoPlist["CFBundleVersion"] as? String) ?? ""
+        let header = [
+            "=== GWM Key iOS 诊断日志 ===",
+            "App版本: \(appVer) (\(appBuild)) | Bundle: \(Bundle.main.bundleIdentifier ?? "") | 设备: \(dev.model) iOS \(dev.systemVersion)",
+            "服务器伪装: \(GwmIosIdentity.bundleId) v\(GwmIosIdentity.version)(\(GwmIosIdentity.build)) UA=\(GwmIosIdentity.userAgent)",
+            "时间: \(ISO8601DateFormatter().string(from: Date()))",
+            "---------------- 以下为运行记录 ----------------",
+        ].joined(separator: "\n")
+        return header + "\n" + lines.joined(separator: "\n")
+    }
+
+    private func topViewController() -> UIViewController? {
+        guard var vc = bridge?.viewController else { return nil }
+        while let presented = vc.presentedViewController { vc = presented }
+        return vc
+    }
+
+    @objc private func presentLogShareSheet() {
+        let text = buildFullLogText()
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("GwmKey-Diag-\(fmt.string(from: Date())).log")
+        do {
+            try text.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch {
+            return
+        }
+        let vc = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let pop = vc.popoverPresentationController, let host = bridge?.viewController?.view {
+            pop.sourceView = host
+            pop.sourceRect = CGRect(x: host.bounds.midX, y: host.bounds.midY, width: 1, height: 1)
+        }
+        topViewController()?.present(vc, animated: true)
+    }
+
     override func load() {
+        appendLog("GwmIosBridgePlugin 已加载（日志导出功能就绪）")
+        gateway.onLog = { [weak self] line in self?.appendLog(line) }
         DispatchQueue.main.async {
             self.ble.onChange = { [weak self] snapshot in
-                self?.notifyListeners("bleState", data: snapshot)
+                guard let self = self else { return }
+                if let logs = snapshot["protocolLog"] as? [[String: Any]] {
+                    var newestAt = self.lastBleLogAt
+                    let fresh = logs.filter { ($0["at"] as? NSNumber)?.int64Value ?? 0 > self.lastBleLogAt }
+                        .sorted { ($0["at"] as? NSNumber)?.int64Value ?? 0 < ($1["at"] as? NSNumber)?.int64Value ?? 0 }
+                    for item in fresh {
+                        let dir = item["dir"] as? String ?? "info"
+                        let text = item["text"] as? String ?? ""
+                        self.appendLog("BLE [\(dir)] \(text)")
+                        newestAt = max(newestAt, (item["at"] as? NSNumber)?.int64Value ?? 0)
+                    }
+                    self.lastBleLogAt = newestAt
+                }
+                self.notifyListeners("bleState", data: snapshot)
             }
         }
         NotificationCenter.default.addObserver(
@@ -59,11 +129,15 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 self.busyLock.unlock()
             }
             do {
+                self.appendLog("CLOUD → \(action) 开始执行")
                 let data = try task()
+                self.appendLog("CLOUD ✔ \(action) 成功")
                 self.emitCloud(action: action, ok: true, data: data, error: nil, code: nil)
             } catch let e as GwmCloudException {
+                self.appendLog("CLOUD ✘ \(action) 失败 code=\(e.code) error=\(e.message)")
                 self.emitCloud(action: action, ok: false, data: nil, error: e.message, code: e.code)
             } catch {
+                self.appendLog("CLOUD ✘ \(action) 异常 error=\(error.localizedDescription)")
                 self.emitCloud(action: action, ok: false, data: nil, error: error.localizedDescription, code: nil)
             }
         }
@@ -84,6 +158,12 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func invoke(_ call: CAPPluginCall) {
         let method = call.getString("method") ?? ""
         switch method {
+        case "exportLogs":
+            DispatchQueue.main.async { self.presentLogShareSheet() }
+            appendLog("用户打开了诊断日志导出分享面板")
+            call.resolve(["result": "ok"]); return
+        case "getLogs":
+            call.resolve(["result": buildFullLogText()]); return
         case "cloudStatus":
             call.resolve(["result": gateway.statusJson()])
             return

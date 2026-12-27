@@ -62,6 +62,7 @@ final class GwmCloudGateway {
     private var securityToken: String = ""
     private var accountVehicles: [String] = []
     private var shareCache: [String: [String: Any]] = [:]
+    var onLog: ((String) -> Void)?
 
     private let sessionService = "com.leapmore.gwm.ios.gateway"
     private lazy var localBundleId: String = Bundle.main.bundleIdentifier ?? "com.leapmore.app"
@@ -234,7 +235,36 @@ final class GwmCloudGateway {
 
     // ------------------------------------------------------------ HTTP transport
 
+    private func redactedForLog(_ input: String, maxLen: Int = 1500) -> String {
+        var s = input
+        if let regex = try? NSRegularExpression(pattern: "\"((?:gToken|gRefreshToken|accessToken|btAccessToken|btRefreshToken|ssoToken|ptToken|tokenId|securityToken|Authorization|password|refreshToken|token)\"\\s*:\\s*\")[^\"]*(\")", options: [.caseInsensitive]) {
+            let range = NSRange(s.startIndex..., in: s)
+            s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "\"$1***$2\"")
+        }
+        if let phoneRegex = try? NSRegularExpression(pattern: "(?<!\\d)1\\d{10}(?!\\d)") {
+            let range = NSRange(s.startIndex..., in: s)
+            s = phoneRegex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "1**********")
+        }
+        if s.count > maxLen { s = String(s.prefix(maxLen)) + "…(截断)" }
+        return s
+    }
+
+    private func urlSummaryForLog(_ urlStr: String) -> String {
+        guard let comps = URLComponents(string: urlStr) else { return urlStr }
+        var hostPath = (comps.host ?? "") + comps.percentEncodedPath
+        if let items = comps.queryItems, !items.isEmpty {
+            let keys = items.map { item -> String in
+                if item.name == "p" || item.name.lowercased().contains("token") { return item.name + "=<已省略>" }
+                return item.name + "=" + String((item.value ?? "").prefix(24))
+            }
+            hostPath += "?" + keys.joined(separator: "&")
+        }
+        return hostPath
+    }
+
     private func httpRequest(_ method: String, _ urlStr: String, _ headers: [String: String], _ bodyText: String?) -> (Int, String) {
+        let urlLabel = urlSummaryForLog(urlStr)
+        onLog?("HTTP → \(method) \(urlLabel) body=\(bodyText != nil ? redactedForLog(bodyText!, maxLen: 400) : "none")")
         let finalUrl = isHttpUrlGwm(urlStr) ? (maskOutboundPackage(urlStr) ?? urlStr) : urlStr
         guard let url = URL(string: finalUrl) else { return (0, "URL 无效") }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
@@ -263,8 +293,11 @@ final class GwmCloudGateway {
         _ = sem.wait(timeout: .now() + 40)
         session.invalidateAndCancel()
         if status == 0 {
-            return (0, netErr.isEmpty ? "网络请求超时或无响应" : netErr)
+            let msg = netErr.isEmpty ? "网络请求超时或无响应" : netErr
+            onLog?("HTTP ✘ \(method) \(urlLabel) status=0 error=\(msg)")
+            return (0, msg)
         }
+        onLog?("HTTP ← status=\(status) \(method) \(urlLabel) body=\(redactedForLog(text))")
         return (status, text)
     }
 

@@ -107,6 +107,7 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
       callAsync('keyImportMaterial', [String(authHex ?? ''), String(sessionHex ?? '')]);
       return 'ok';
     },
+    exportLogs: (): Promise<unknown> => deps.transport.call('exportLogs', []),
 
     // No-op native settings helpers (UI handles unsupported location/theme features gracefully).
     locationSettingsJson: (): string => '{"enabled":false,"gps":true,"places":[]}',
@@ -294,3 +295,15 @@ export function installGwmIosBridge(winOverride?: unknown): boolean {
 // Side effect on module evaluation so main.tsx's earliest import installs window.GwmNative
 // before App / gwmKeySession singletons are constructed.
 installGwmIosBridge();
+
+/** UI helper for log export button: opens native system share sheet to export .log file. */
+export async function exportGwmLogs(): Promise<string> {
+  const bridge = (typeof window !== 'undefined' ? (window as unknown as { GwmNative?: Record<string, unknown> }).GwmNative : undefined);
+  if (typeof bridge?.exportLogs !== 'function') return '当前环境不支持日志导出';
+  try {
+    await (bridge.exportLogs as () => Promise<unknown>)();
+    return '已打开分享面板：请存到「文件」或发到微信后给我 .log 文件';
+  } catch (e) {
+    return '导出失败：' + String(e ?? '未知错误');
+  }
+}

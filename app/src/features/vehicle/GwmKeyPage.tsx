@@ -8,6 +8,7 @@ import {
   type BleShareItem, type ShareFlagsInput,
 } from './gwmBleCloud';
 import type { Readings } from './gwmReadings';
+import { exportGwmLogs } from './gwmIosBridge';
 import './gwmKey.css';
 
 type VehicleOption = { vin: string; nickname?: string; modelName?: string; seriesName?: string };
@@ -57,6 +58,7 @@ function shareStatusText(status: number | null): string {
 }
 
 export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin, displayName, onLogin }: Props = {}) {
+  const [logExportMsg, setLogExportMsg] = useState('');
   const snapshot = useSyncExternalStore(gwmKeySession.subscribe, gwmKeySession.getSnapshot);
   const cloudState = useSyncExternalStore(bleCloud.subscribe, bleCloud.getSnapshot);
   const { phase, device, devices, logs, mode, error, keyDetail, keyAuthenticated, channelReady, mtu, protocolLog, lastAnswer } = snapshot;
@@ -432,7 +434,11 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
       </Section>
 
       <Section title="协议与运行日志" className="gwm-log-sec">
-        <div className="gwm-log-head"><span>{protocolLog.length ? `原生协议记录 ${protocolLog.length} 条` : `运行记录 ${logs.length} 条`}</span></div>
+        <div className="gwm-log-head">
+          <span>{protocolLog.length ? `原生协议记录 ${protocolLog.length} 条` : `运行记录 ${logs.length} 条`}</span>
+          <button type="button" className="gwm-text-btn" onClick={() => { void exportGwmLogs().then(t => setLogExportMsg(t)); }}>导出日志文件</button>
+        </div>
+        {logExportMsg && <p className="gwm-muted" role="status">{logExportMsg}</p>}
         {protocolLog.length > 0
           ? <ol className="gwm-log-list">{protocolLog.slice(0, 20).map((item, idx) => <li key={`${item.at}-${idx}`}>
               <time>{stamp(item.at)}</time><span className={'gwm-log-' + item.dir}>{item.text}</span></li>)}</ol>

@@ -7,6 +7,7 @@ import {
   onGwmCloudEvent, readGwmSession,
 } from './gwmAccount';
 import pkg from '../../../package.json';
+import { exportGwmLogs } from '../vehicle/gwmIosBridge';
 import './account.css';
 import './gwmLogin.css';
 
@@ -28,6 +29,7 @@ export function GwmLogin() {
   const [note, setNote] = useState('');
   const [info, setInfo] = useState('');
   const [countdown, setCountdown] = useState(0);
+  const [logMsg, setLogMsg] = useState('');
   const [session] = useState(readGwmSession);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const available = gwmCloudAvailable();
@@ -152,6 +154,11 @@ export function GwmLogin() {
 
     <div className="login-alternatives">
       <button type="button" disabled={!!busy} className="link gwm-login-skip" onClick={() => navigate('/gwm-key')}>暂时跳过登录</button>
+      <div style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>
+        <button type="button" className="link" style={{ fontSize: 12.5 }} onClick={() => { void exportGwmLogs().then(setLogMsg); }}>导出诊断日志 (.log)</button>
+      </div>
+      <p style={{ textAlign: 'center', fontSize: 11, opacity: 0.6, margin: '4px 0 0' }}>遇到失败点上方按钮导出 .log 文件发给我，方便定位原因</p>
+      {logMsg && <p style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--accent)', margin: '4px 0 0' }}>{logMsg}</p>}
       <p style={{ textAlign: 'center', fontSize: 11, opacity: 0.45, margin: '4px 0 0' }}>版本 v{pkg.version} ({pkg.buildNumber})</p>
     </div>
   </div>;
