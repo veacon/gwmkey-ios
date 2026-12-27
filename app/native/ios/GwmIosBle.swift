@@ -56,6 +56,8 @@ final class GwmIosBle: NSObject {
 
     private var authCipher = Data()
     private var sessionCipher = Data()
+    private var lastPairCode = ""
+    private var pairCodeAt: Int64 = 0
 
     private var scanWork: DispatchWorkItem?
     private var connectWork: DispatchWorkItem?
@@ -309,6 +311,7 @@ final class GwmIosBle: NSObject {
             "key": key, "keyDetail": keyDetail, "keyAuthenticated": key == "AUTHENTICATED" && channelReady,
             "channelReady": channelReady, "mtu": mtu, "materialReady": !authCipher.isEmpty,
             "devices": devices, "lastAnswer": lastAnswer ?? NSNull(), "protocolLog": protocolLogs,
+            "pairCode": lastPairCode, "pairCodeAt": NSNumber(value: pairCodeAt),
         ]
     }
 
@@ -408,7 +411,30 @@ final class GwmIosBle: NSObject {
         sendVerifyRandom()
     }
 
+    private func detectPairCodeInBytes(_ data: Data) {
+        // Map non-printable bytes to spaces and look for a standalone 6-digit code (e.g. 562088).
+        let printable = data.map { b -> Character in (b >= 32 && b <= 126) ? Character(UnicodeScalar(b)) : " " }
+        let text = String(printable)
+        guard let regex = try? NSRegularExpression(pattern: "(?<![0-9])[0-9]{6}(?![0-9])") else { return }
+        let range = NSRange(text.startIndex..., in: text)
+        let matches = regex.matches(in: text, options: [], range: range)
+        for m in matches.reversed() {
+            guard let r = Range(m.range, in: text) else { continue }
+            let code = String(text[r])
+            if code == "000000" { continue }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            // Ignore duplicate re-reports of the exact same code within 15 seconds.
+            if code == lastPairCode && nowMs - pairCodeAt < 15_000 { return }
+            lastPairCode = code
+            pairCodeAt = nowMs
+            addLog("info", "检测到疑似 6 位蓝牙配对码: \(code)（若系统弹窗要求输入配对码可填入尝试）")
+            emit()
+            return
+        }
+    }
+
     private func receiveBytes(_ data: Data) {
+        detectPairCodeInBytes(data)
         if data == lastRxData && Date().timeIntervalSince(lastRxAt) < 0.12 { return }
         lastRxData = data; lastRxAt = Date()
         rxBuffer.append(data)

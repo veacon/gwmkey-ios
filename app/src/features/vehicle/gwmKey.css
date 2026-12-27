@@ -102,3 +102,9 @@
 .gwm-key-sections .hint { color: var(--warning-ink); }
 .gwm-key-sections .hint.warn { color: #8a5a00; }
 html[data-theme="dark"] .gwm-key-sections .hint.warn { color: #ffd28a; }
+
+/* Dynamic BLE pairing code card */
+.gwm-paircode-card { margin: 8px 0 10px; padding: 12px 14px; border-radius: 14px; background: rgba(var(--accent-rgb), .14); border: 1px solid rgba(var(--accent-rgb), .35); text-align: center; display: flex; flex-direction: column; gap: 4px; }
+.gwm-paircode-digits { font-size: 38px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; color: var(--text); line-height: 1.3; }
+.gwm-paircode-card small { color: var(--text2); font-size: 11.5px; }
+.gwm-paircode-card .gwm-paircode-warn { color: var(--warning-ink); }

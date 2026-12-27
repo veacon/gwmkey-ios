@@ -28,6 +28,8 @@ export type GwmKeySnapshot = {
   mtu: number;
   targetName: string;
   materialReady: boolean;
+  pairCode?: string;
+  pairCodeAt?: number;
   protocolLog: GwmProtocolLog[];
   lastAnswer: GwmAnswerInfo | null;
 };
@@ -53,6 +55,8 @@ type WebBlePayload = {
   channelReady?: boolean;
   mtu?: number;
   materialReady?: boolean;
+  pairCode?: string;
+  pairCodeAt?: number;
   protocolLog?: GwmProtocolLog[];
   lastAnswer?: GwmAnswerInfo | null;
   devices?: { id: number; rssi?: number; name?: string; isGwm?: boolean }[];
@@ -162,6 +166,8 @@ export class GwmKeySession {
       channelReady: ble.channelReady === true,
       mtu: typeof ble.mtu === 'number' ? ble.mtu : 23,
       materialReady: ble.materialReady === true,
+      pairCode: typeof ble.pairCode === 'string' ? ble.pairCode : '',
+      pairCodeAt: typeof ble.pairCodeAt === 'number' ? ble.pairCodeAt : 0,
       protocolLog: Array.isArray(ble.protocolLog) ? ble.protocolLog : [],
       lastAnswer: ble.lastAnswer && typeof ble.lastAnswer === 'object' ? ble.lastAnswer : null,
     });
