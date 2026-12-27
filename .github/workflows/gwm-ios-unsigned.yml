@@ -2,6 +2,12 @@ name: GWM iOS Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner_label:
+        description: macOS runner label
+        required: false
+        default: macos-15
+        type: string
   push:
     branches: [main, master]
 
@@ -10,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_label || 'macos-15' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -27,7 +33,11 @@ jobs:
           gem install --user-install xcodeproj --no-document
       - name: Select Xcode 26 toolchain
         run: |
-          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          else
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer || true
+          fi
           sudo xcodebuild -license accept || true
           xcodebuild -version
       - name: Typecheck and targeted iOS bridge tests
@@ -43,6 +53,6 @@ jobs:
           ls -la out/
       - uses: actions/upload-artifact@v4
         with:
-          name: GwmKey-iOS-unsigned
+          name: GwmKey-iOS-unsigned-${{ github.run_id }}
           path: app/out/*.ipa
           if-no-files-found: error
