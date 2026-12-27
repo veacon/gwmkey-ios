@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     defaults:
       run:
@@ -25,6 +25,11 @@ jobs:
           npm install --global pnpm@11.29.0
           pnpm install --frozen-lockfile
           gem install --user-install xcodeproj --no-document
+      - name: Select Xcode 26 toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          sudo xcodebuild -license accept || true
+          xcodebuild -version
       - name: Typecheck and targeted iOS bridge tests
         run: |
           node --experimental-strip-types --test tests/gwm-ios-bridge.test.ts tests/gwm-ble-cloud.test.ts tests/gwm-key-protocol.test.ts
