@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createGwmIosNativeBridge, isGwmIosNativeWindow, type GwmIosPluginTransport } from '../src/features/vehicle/gwmIosBridge.ts';
 
 type CloudCb = (e: { type: 'cloud'; action: string; ok: boolean; data?: unknown; error?: string; code?: string }) => void;
@@ -153,4 +154,27 @@ test('createRetryingIosTransport queues calls and listeners until native bridge 
   await new Promise(r => setTimeout(r, 80));
   assert.ok(cloudAttached >= 1);
   assert.ok(calls.includes('sync'));
+});
+
+test('installGwmIosBridge ACTUALLY assigns window.GwmNative with cloud methods (regression)', async () => {
+  const { installGwmIosBridge } = await import('../src/features/vehicle/gwmIosBridge.ts');
+  const fakeWindow: Record<string, unknown> = {
+    navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' },
+  };
+  const ok = installGwmIosBridge(fakeWindow);
+  assert.equal(ok, true);
+  const gwmNative = fakeWindow.GwmNative as Record<string, unknown> | undefined;
+  assert.ok(gwmNative, 'window.GwmNative must be assigned');
+  assert.equal(typeof gwmNative!.cloudStatus, 'function');
+  assert.equal(typeof gwmNative!.cloudSendSms, 'function');
+  assert.equal(typeof gwmNative!.cloudBleKeyOverview, 'function');
+  assert.equal(fakeWindow.__gwmIosBridgeInstalled, true);
+});
+
+test('dark theme GWM styles use theme text tokens not hardcoded #17222e on containers', () => {
+  // Static guard against regressing dark-mode text contrast in GWM styles.
+  // CSS file check runs via readFileSync so it works on Node without DOM.
+  const css = fs.readFileSync(new URL('../src/features/vehicle/gwmHome.css', import.meta.url), 'utf8');
+  assert.ok(!css.includes('.gwm-app {\n  position: relative;\n  min-height: var(--app-height, 100vh);\n  box-sizing: border-box;\n  color: #17222e;'), 'gwm-app must not force light-theme text color');
+  assert.ok(!css.includes('.gwm-key-screen { background: #f4f6f8; }'), 'gwm-key-screen must follow theme background');
 });

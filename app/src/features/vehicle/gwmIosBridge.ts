@@ -260,19 +260,35 @@ export function createRetryingIosTransport(
 let installed = false;
 
 /** Install window.GwmNative for iOS Capacitor before GWM singletons initialize. Idempotent. */
-export function installGwmIosBridge(): boolean {
-  if (installed || typeof window === 'undefined') return installed;
-  if (!isGwmIosNativeWindow(window)) return false;
-  installed = true;
+export function installGwmIosBridge(winOverride?: unknown): boolean {
+  if (installed && !winOverride) return true;
+  const win = (winOverride ?? (typeof window !== 'undefined' ? window : undefined)) as
+    (Window & { GwmNative?: Record<string, unknown>; __gwmIosBridgeInstalled?: boolean; __gwmNativeEvent?: (e: unknown) => void }) | undefined;
+  if (!win || !isGwmIosNativeWindow(win)) return false;
+  if (!winOverride) installed = true;
 
-  const plugin = registerPlugin<GwmPluginProxy>('GwmIosBridge');
-  const transport = createRetryingIosTransport(plugin, () => {
-    const cap = (window as unknown as { Capacitor?: { nativePromise?: unknown } }).Capacitor;
-    return !!cap && typeof cap.nativePromise === 'function';
-  });
-
-  createGwmIosNativeBridge({ transport, getWindow: () => window });
-  return true;
+  try {
+    const plugin = registerPlugin<GwmPluginProxy>('GwmIosBridge');
+    const transport = createRetryingIosTransport(plugin, () => {
+      const cap = (win as unknown as { Capacitor?: { nativePromise?: unknown } }).Capacitor;
+      return !!cap && typeof cap.nativePromise === 'function';
+    });
+    const bridge = createGwmIosNativeBridge({ transport, getWindow: () => win });
+    // Actually publish the bridge object onto window.GwmNative.
+    win.GwmNative = bridge.native;
+    win.__gwmIosBridgeInstalled = true;
+    return typeof win.GwmNative.cloudStatus === 'function';
+  } catch (err) {
+    win.GwmNative = {
+      cloudStatus: () => '{"loggedIn":false,"hasGApp":false}',
+      cloudSendSms: () => {
+        win.__gwmNativeEvent?.({ type: 'cloud', action: 'sendSms', ok: false, error: 'err:iOS 桥初始化异常：' + String(err) });
+        return 'ok';
+      },
+    };
+    win.__gwmIosBridgeInstalled = false;
+    return true;
+  }
 }
 
 // Side effect on module evaluation so main.tsx's earliest import installs window.GwmNative

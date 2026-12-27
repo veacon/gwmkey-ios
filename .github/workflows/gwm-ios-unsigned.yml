@@ -37,11 +37,12 @@ jobs:
         run: pnpm package:ios
       - name: Rename deliverable
         run: |
+          VERSION=$(node -p "require('./package.json').version")
           mkdir -p out
-          cp ios/build/LeapMore-v*-ios.ipa out/GwmKey-v0.4.6-ios-unsigned.ipa
+          cp ios/build/LeapMore-v*-ios.ipa "out/GwmKey-v${VERSION}-ios-unsigned.ipa"
           ls -la out/
       - uses: actions/upload-artifact@v4
         with:
           name: GwmKey-iOS-unsigned
-          path: app/out/GwmKey-v0.4.6-ios-unsigned.ipa
+          path: app/out/*.ipa
           if-no-files-found: error

@@ -377,7 +377,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
         {keyDetail && <p className="gwm-muted">钥匙状态：{keyDetail}</p>}
         {error && <Hint kind="err" icon="alert">{error}</Hint>}
         {connected && !keyAuthenticated && channelReady && <Hint kind="warn" icon="alert">GATT 与 fff2 通知通道已打通，但车端钥匙会话需 Ingeek 认证通过后才允许控车。</Hint>}
-        {mode !== 'native' && <Hint kind="warn" icon="alert">请在 Android 安装版中使用蓝牙钥匙功能。</Hint>}
+        {mode !== 'native' && <Hint kind="warn" icon="alert">请在手机安装版 App 中使用蓝牙钥匙功能。</Hint>}
         <div className="gwm-key-actions">
           {phase === 'scanning' ? <button type="button" className="btn secondary gwm-main-btn" onClick={() => void gwmKeySession.stopScan()}>停止扫描</button> :
             <button type="button" className="btn accent gwm-main-btn" disabled={!canScan} onClick={() => void gwmKeySession.scan()}><Icon name="search" size={17} />扫描钥匙广播</button>}

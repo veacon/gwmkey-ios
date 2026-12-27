@@ -6,6 +6,7 @@ import {
   gwmCloudAvailable, gwmCloudImportTokens, gwmCloudSendSms, gwmCloudLoginSms,
   onGwmCloudEvent, readGwmSession,
 } from './gwmAccount';
+import pkg from '../../../package.json';
 import './account.css';
 import './gwmLogin.css';
 
@@ -110,7 +111,8 @@ export function GwmLogin() {
       <p>使用长城账号短信登录，只读取车况。建议使用已授权的小号，避免手机 App 被挤下线。</p>
     </div>
 
-    {!available && <p className="gwm-login-warn">当前页面运行在浏览器预览中，账号登录需要在手机安装版 App 内使用。</p>}
+    {!available && <p className="gwm-login-warn">当前页面运行在浏览器预览中，账号登录需要在手机安装版 App 内使用。<br />
+      <small style={{ fontSize: 11, wordBreak: 'break-all' }}>诊断：GwmNative={typeof (window as unknown as { GwmNative?: unknown }).GwmNative} · iOS桥标记={String(!!(window as unknown as { __gwmIosBridgeInstalled?: boolean }).__gwmIosBridgeInstalled)} · UA={(navigator.userAgent || '').slice(0, 60)}</small></p>}
 
     <>
       <div className="gwm-login-tabs" role="tablist" aria-label="登录方式">
@@ -150,6 +152,7 @@ export function GwmLogin() {
 
     <div className="login-alternatives">
       <button type="button" disabled={!!busy} className="link gwm-login-skip" onClick={() => navigate('/gwm-key')}>暂时跳过登录</button>
+      <p style={{ textAlign: 'center', fontSize: 11, opacity: 0.45, margin: '4px 0 0' }}>版本 v{pkg.version} ({pkg.buildNumber})</p>
     </div>
   </div>;
 }

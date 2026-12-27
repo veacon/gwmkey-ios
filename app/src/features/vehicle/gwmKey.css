@@ -6,7 +6,7 @@
 }
 .gwm-overview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .gwm-eyebrow { display: block; color: var(--text2); font-size: 11.5px; font-weight: 600; }
-.gwm-overview h1 { margin: 3px 0 0; font-size: 20px; line-height: 1.35; }
+.gwm-overview h1 { margin: 3px 0 0; font-size: 20px; line-height: 1.35; color: var(--text); }
 .gwm-range-row { display: grid; grid-template-columns: 1fr minmax(112px, .9fr); gap: 16px; align-items: center; margin: 18px 0 14px; }
 .gwm-range-main { display: flex; flex-direction: column; gap: 1px; }
 .gwm-range-main strong { font-size: clamp(40px, 12vw, 58px); line-height: 1; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
@@ -50,7 +50,7 @@
 .gwm-info-list dd { margin: 0; line-height: 1.5; }
 
 /* Cloud Bluetooth configuration + real key channel (v0.4.6) */
-.gwm-key-sections { display: flex; flex-direction: column; gap: 12px; }
+.gwm-key-sections { display: flex; flex-direction: column; gap: 12px; color: var(--text); }
 .gwm-cloud-box { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 .gwm-cloud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .gwm-cloud-grid > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 11px; border-radius: 11px; background: var(--card-2); }
@@ -95,3 +95,10 @@
   .gwm-reading-grid { gap: 5px; }
   .gwm-reading-grid div { padding-inline: 2px; }
 }
+
+/* Theme text color guarantees (fix hard-coded light-theme inherited color in dark mode) */
+.gwm-key-sections :is(.secH, h1, h2, h3, strong, b, dd, .gwm-sub-title, .gwm-switch-item) { color: var(--text); }
+.gwm-key-sections .gwm-muted, .gwm-key-sections .gwm-eyebrow { color: var(--text2); }
+.gwm-key-sections .hint { color: var(--warning-ink); }
+.gwm-key-sections .hint.warn { color: #8a5a00; }
+html[data-theme="dark"] .gwm-key-sections .hint.warn { color: #ffd28a; }
