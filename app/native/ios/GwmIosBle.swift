@@ -64,6 +64,16 @@ final class GwmIosBle: NSObject {
     private var pairChar: CBCharacteristic?
     private var rawSeq = 0
 
+    /// Last authenticated target so we can auto-reconnect (and survive background/relaunch).
+    private var lastTargetName = ""
+    private var lastTargetVin = ""
+    private var lastTargetId = -1
+    private var autoReconnectTargetId = -1
+    private var autoConnectTargetVin = ""
+    private var autoConnectTargetName = ""
+
+    private static let keyService = "com.leapmore.gwm.ios.ble"
+
     private var scanWork: DispatchWorkItem?
     private var connectWork: DispatchWorkItem?
     private var subscribeWork: DispatchWorkItem?
@@ -80,6 +90,73 @@ final class GwmIosBle: NSObject {
             queue: queue,
             options: [CBCentralManagerOptionShowPowerAlertKey: true]
         )
+        // Restore persisted Ingeek AUTH/SESSION material and the last authenticated target so a
+        // background/relaunch never drops the already-established key session.
+        authCipher = Self.loadData("authCipher") ?? Data()
+        sessionCipher = Self.loadData("sessionCipher") ?? Data()
+        lastTargetName = Self.loadString("lastTargetName") ?? ""
+        lastTargetVin = Self.loadString("lastTargetVin") ?? ""
+        lastTargetId = Int(Self.loadString("lastTargetId") ?? "") ?? -1
+        if !authCipher.isEmpty || !sessionCipher.isEmpty {
+            self.keyDetail = "已从本机固化恢复 Ingeek 认证材料 (AUTH=\(authCipher.count)B, SESSION=\(sessionCipher.count)B)"
+        }
+    }
+
+    // MARK: Keychain persistence (Ingeek material + last target survive background/relaunch)
+
+    private static func keychainQuery(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keyService,
+         kSecAttrAccount as String: account]
+    }
+
+    private static func loadString(_ account: String) -> String? {
+        var q = keychainQuery(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func loadData(_ account: String) -> Data? {
+        var q = keychainQuery(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return data
+    }
+
+    private static func saveString(_ value: String?, _ account: String) {
+        let base = keychainQuery(account)
+        SecItemDelete(base as CFDictionary)
+        guard let value = value, !value.isEmpty else { return }
+        var attrs = base
+        attrs[kSecValueData as String] = Data(value.utf8)
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+
+    private static func saveData(_ value: Data?, _ account: String) {
+        let base = keychainQuery(account)
+        SecItemDelete(base as CFDictionary)
+        guard let value = value, !value.isEmpty else { return }
+        var attrs = base
+        attrs[kSecValueData as String] = value
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+
+    private func persistMaterial() {
+        Self.saveData(authCipher.isEmpty ? nil : authCipher, "authCipher")
+        Self.saveData(sessionCipher.isEmpty ? nil : sessionCipher, "sessionCipher")
+    }
+
+    private func persistTarget() {
+        Self.saveString(lastTargetName, "lastTargetName")
+        Self.saveString(lastTargetVin, "lastTargetVin")
+        Self.saveString(lastTargetId >= 0 ? String(lastTargetId) : nil, "lastTargetId")
     }
 
     // MARK: Public bridge entry points (thread-safe, hop onto BLE serial queue)
@@ -118,6 +195,10 @@ final class GwmIosBle: NSObject {
             self.target = item.peripheral
             self.targetName = item.name.isEmpty ? "GWM 钥匙设备" : item.name
             self.targetVin = vin.uppercased()
+            self.lastTargetName = self.targetName
+            self.lastTargetVin = self.targetVin
+            self.lastTargetId = id
+            self.persistTarget()
             self.key = "WAITING_AUTHORIZATION"
             self.keyDetail = "正在连接蓝牙钥匙"
             self.updateLink("CONNECTING", item.name)
@@ -159,6 +240,47 @@ final class GwmIosBle: NSObject {
             self.updateLink("CONNECTING", self.targetName)
             self.central.connect(p, options: nil)
             self.scheduleConnectTimeout()
+        }
+    }
+
+    /// Auto-reconnect to the last known target (survives background/relaunch). If the target is
+    /// still in `nearby`, connect directly; otherwise start a scan and match by stored VIN/name.
+    func autoReconnect() {
+        queue.async {
+            guard self.key != "AUTHENTICATED" || !self.channelReady else {
+                self.emit()
+                return
+            }
+            if self.target == nil, self.lastTargetVin.isEmpty, self.lastTargetName.isEmpty {
+                self.addLog("info", "无已认证目标记录，跳过自动重连")
+                self.emit()
+                return
+            }
+            // Already connected to something: keep it.
+            if self.target != nil { self.emit(); return }
+            self.addLog("info", "尝试自动重连蓝牙钥匙 (VIN=\(self.lastTargetVin.isEmpty ? "-" : self.lastTargetVin) name=\(self.lastTargetName))")
+            self.autoConnectTargetVin = self.lastTargetVin
+            self.autoConnectTargetName = self.lastTargetName
+            self.beginScanOnQueue()
+        }
+    }
+
+    /// Login-driven auto connect: scan and connect to the device matching the given VIN.
+    func autoConnect(vin: String) {
+        queue.async {
+            let v = vin.trimmingCharacters(in: .whitespaces).uppercased()
+            if v.isEmpty {
+                self.autoReconnect()
+                return
+            }
+            if self.target != nil && self.targetVin == v {
+                self.emit()
+                return
+            }
+            self.addLog("info", "登录成功，自动连接蓝牙钥匙 (VIN=\(v))")
+            self.autoConnectTargetVin = v
+            self.autoConnectTargetName = ""
+            self.beginScanOnQueue()
         }
     }
 
@@ -213,7 +335,8 @@ final class GwmIosBle: NSObject {
                 sessionCipher = data
             }
             self.addLog("info", "已导入认证材料 (AUTH=\(authCipher.count)B, SESSION=\(sessionCipher.count)B)")
-            self.keyDetail = "认证材料已导入；连接车辆或点击随机数探测后自动发起认证"
+            self.keyDetail = "认证材料已导入并固化在本机；连接车辆或点击随机数探测后自动发起认证"
+            self.persistMaterial()
             self.emit()
             return "ok"
         }
@@ -222,8 +345,9 @@ final class GwmIosBle: NSObject {
     func clearKeyMaterial() {
         queue.async {
             self.authCipher = Data(); self.sessionCipher = Data()
+            self.persistMaterial()
             if self.key == "AUTHENTICATED" { self.key = "WAITING_AUTHORIZATION" }
-            self.keyDetail = "已清除本地导入的认证材料"
+            self.keyDetail = "已清除本地固化认证材料"
             self.addLog("info", self.keyDetail)
             self.emit()
         }
@@ -605,6 +729,9 @@ final class GwmIosBle: NSObject {
             if ok {
                 key = "AUTHENTICATED"
                 keyDetail = "车端钥匙会话认证通过 (AUTHENTICATED)"
+                // Persist the authenticated target so background/relaunch can auto-reconnect.
+                if targetVin.isEmpty { targetVin = lastTargetVin }
+                persistTarget()
                 updateLink(phase, "AUTHENTICATED")
             } else {
                 key = "AUTH_FAILED"
@@ -749,6 +876,22 @@ extension GwmIosBle: CBCentralManagerDelegate {
             nearbyOrder.append(peripheral.identifier)
             nextDeviceId += 1
         }
+        // Auto-connect: match by stored VIN (broadcast name usually carries the last 12 of the VIN)
+        // or by the stored target name.
+        if phase != "CONNECTING", target == nil, (!autoConnectTargetVin.isEmpty || !autoConnectTargetName.isEmpty) {
+            let upName = name.uppercased()
+            let vin12 = autoConnectTargetVin.count >= 12 ? String(autoConnectTargetVin.suffix(12)) : autoConnectTargetVin
+            let matchVin = !vin12.isEmpty && upName.contains(vin12)
+            let matchName = !autoConnectTargetName.isEmpty && (upName == autoConnectTargetName.uppercased() || upName.contains(autoConnectTargetName.uppercased()))
+            if matchVin || matchName {
+                let id = nearby[peripheral.identifier]?.id ?? 0
+                addLog("info", "自动连接匹配到设备 \(name.isEmpty ? "#\(id)" : name)（VIN 匹配=\(matchVin)）")
+                autoConnectTargetVin = ""
+                autoConnectTargetName = ""
+                connect(id: id, vin: self.lastTargetVin)
+                return
+            }
+        }
         if phase != "CONNECTING" { emit() }
     }
 
@@ -773,6 +916,7 @@ extension GwmIosBle: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let wasUser = target == nil
+        let hadMaterial = !authCipher.isEmpty || !sessionCipher.isEmpty
         let e = error as NSError?
         releasePeripheral()
         key = "WAITING_AUTHORIZATION"
@@ -789,6 +933,14 @@ extension GwmIosBle: CBCentralManagerDelegate {
             keyDetail = "车端主动断开蓝牙连接：若弹出系统配对框请尽快输入配对码完成配对"
         }
         updateLink("LINK_LOST", "encryption_or_pairing")
+        // Auto-reconnect so backgrounding or a transient drop never leaves the key disconnected.
+        if autoReconnect && hadMaterial && !lastTargetVin.isEmpty {
+            addLog("info", "检测到意外断开，1.5 秒后自动重连")
+            queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self = self, self.target == nil else { return }
+                self.autoReconnect()
+            }
+        }
     }
 }
 

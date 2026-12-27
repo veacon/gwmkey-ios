@@ -119,6 +119,9 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func appDidBecomeActive() {
         ble.sync()
+        // Restore the key session after coming back from background (or app relaunch): if we had
+        // a persisted target + material, auto-reconnect so the key stays usable.
+        ble.autoReconnect()
     }
 
     private func emitCloud(action: String, ok: Bool, data: Any?, error: String?, code: String?) {
@@ -126,6 +129,10 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         if ok { payload["data"] = data ?? NSNull() }
         if let e = error { payload["error"] = e }
         if let c = code { payload["code"] = c }
+        // On a successful login, kick off BLE auto-reconnect so the key is usable immediately.
+        if ok && (action == "loginSms" || action == "loginPwd" || action == "importTokens" || action == "refresh") {
+            ble.autoReconnect()
+        }
         DispatchQueue.main.async { self.notifyListeners("cloudEvent", data: payload) }
     }
 
@@ -221,6 +228,10 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         case "keyImportMaterial":
             let res = ble.importKeyMaterial(strArg(call, 0), strArg(call, 1))
             call.resolve(["result": res]); return
+        case "keyAutoConnect":
+            ble.autoConnect(vin: strArg(call, 0)); call.resolve(["result": "ok"]); return
+        case "keyAutoReconnect":
+            ble.autoReconnect(); call.resolve(["result": "ok"]); return
         case "requestControl":
             let ok = ble.requestControl(strArg(call, 0))
             call.resolve(["result": ok]); return

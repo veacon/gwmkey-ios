@@ -58,7 +58,19 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
     }).catch(() => { /* keep last known cache */ });
   };
 
+  // A login/logout/refresh result carries the fresh session dict in `data.session`.
+  // Synchronously fold it into the cache BEFORE fanning out, so a synchronous
+  // `cloudStatus()` / `readGwmSession()` right after the event sees the new state.
+  const applyEventSession = (event: CloudEventPayload) => {
+    const data = event?.data as { session?: Record<string, unknown> } | undefined;
+    const s = data?.session;
+    if (!s || typeof s !== 'object') return;
+    sessionCacheObject = { ...sessionCacheObject, ...s };
+    sessionCache = JSON.stringify(sessionCacheObject);
+  };
+
   const emitCloud = (event: CloudEventPayload) => {
+    applyEventSession(event);
     const win = deps.getWindow();
     if (win && typeof win.__gwmNativeEvent === 'function') {
       try { win.__gwmNativeEvent(event); } catch { /* UI handler error must not break bridge */ }
@@ -135,6 +147,8 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
     native[method] = (...args: unknown[]) => { callAsync(method, args); };
   }
   native.connect = (id: unknown, vin?: unknown) => { callAsync('connect', [Number(id) || 0, String(vin ?? '')]); };
+  native.keyAutoConnect = (vin?: unknown) => { callAsync('keyAutoConnect', [String(vin ?? '')]); };
+  native.keyAutoReconnect = () => { callAsync('keyAutoReconnect', []); };
   native.bluetoothSettings = () => { void 0; };
   native.appPermissions = () => { void 0; };
   native.locationSettings = () => { void 0; };

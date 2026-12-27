@@ -62,6 +62,10 @@ export function gwmCloudLoginSms(phone: string, code: string): string {
   return bridge()?.cloudLoginSms(phone, code) ?? 'err:原生桥不可用';
 }
 
+export function gwmCloudLoginPwd(phone: string, password: string): string {
+  return bridge()?.cloudLoginPwd(phone, password) ?? 'err:原生桥不可用';
+}
+
 export function gwmCloudImportTokens(text: string): string {
   return bridge()?.cloudImportTokens(text) ?? 'err:原生桥不可用';
 }

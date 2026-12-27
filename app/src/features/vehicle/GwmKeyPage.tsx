@@ -46,6 +46,8 @@ function nativeExtra(): {
   keyImportMaterial?: (auth: string, session: string) => string;
   keyClearMaterial?: () => void;
   keyRetryChannel?: () => void;
+  keyAutoConnect?: (vin?: string) => void;
+  keyAutoReconnect?: () => void;
 } | undefined {
   return (window as unknown as { GwmNative?: Record<string, never> }).GwmNative as ReturnType<typeof nativeExtra>;
 }
@@ -129,6 +131,9 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
     if (lastAutoVin.current === effectiveVin) return;
     lastAutoVin.current = effectiveVin;
     void bleCloud.refreshOverview(effectiveVin).catch(() => { /* error shown via cloudState.error */ });
+    // Immediately attempt to auto-connect the Bluetooth key for this VIN so the key is usable
+    // right after login (native side scans and matches the device by VIN).
+    nativeExtra()?.keyAutoConnect?.(effectiveVin);
   }, [logged, effectiveVin]);
 
   // Keep selected keyId in sync with overview's suggestion.

@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { Icon } from '../../ui/Icon';
 import { asset } from '../../ui/components';
 import {
-  gwmCloudAvailable, gwmCloudImportTokens, gwmCloudSendSms, gwmCloudLoginSms,
+  gwmCloudAvailable, gwmCloudImportTokens, gwmCloudSendSms, gwmCloudLoginSms, gwmCloudLoginPwd,
   onGwmCloudEvent, readGwmSession,
 } from './gwmAccount';
 import pkg from '../../../package.json';
@@ -12,7 +12,7 @@ import { useGwmSwipeBack } from '../vehicle/gwmSwipeBack';
 import './account.css';
 import './gwmLogin.css';
 
-type Tab = 'sms' | 'token';
+type Tab = 'sms' | 'password' | 'token';
 
 /**
  * GWM account login rendered with LeapMore's own login layout/classes. The native host performs the
@@ -24,9 +24,10 @@ export function GwmLogin() {
   const [tab, setTab] = useState<Tab>('sms');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
   const [tokenText, setTokenText] = useState('');
   const [agree, setAgree] = useState(false);
-  const [busy, setBusy] = useState<'' | 'sms' | 'login' | 'token'>('');
+  const [busy, setBusy] = useState<'' | 'sms' | 'login' | 'pwd' | 'token'>('');
   const [note, setNote] = useState('');
   const [info, setInfo] = useState('');
   const [countdown, setCountdown] = useState(0);
@@ -56,9 +57,10 @@ export function GwmLogin() {
         } else setNote('发送验证码失败：' + (event.error || '未知错误') + (event.code ? `（${event.code}）` : ''));
         return;
       }
-      if (event.action === 'loginSms' || event.action === 'importTokens') {
+      if (event.action === 'loginSms' || event.action === 'loginPwd' || event.action === 'importTokens') {
         setBusy('');
         if (event.ok) {
+          // Prefer the fresh session dict the native bridge folded into the event data.
           const next = readGwmSession();
           if (next.hasGApp || next.loggedIn) {
             navigate('/gwm-key', { replace: true });
@@ -95,6 +97,16 @@ export function GwmLogin() {
     if (result !== 'ok') { setBusy(''); setNote(result); }
   }
 
+  function loginPwd() {
+    if (busy) return;
+    if (!phoneValid) { setNote('请输入 11 位手机号。'); return; }
+    if (!password) { setNote('请输入密码。'); return; }
+    if (!agree) { setNote('请确认同意登录并读取车况。'); return; }
+    setNote(''); setInfo('正在用密码登录长城账号…'); setBusy('pwd');
+    const result = gwmCloudLoginPwd(phone, password);
+    if (result !== 'ok') { setBusy(''); setNote(result); }
+  }
+
   function importTokens() {
     if (busy) return;
     if (!tokenText.trim()) { setNote('请粘贴 Token（gToken / gRefreshToken / userId / ssoToken / beanId / phone）。'); return; }
@@ -121,6 +133,7 @@ export function GwmLogin() {
     <>
       <div className="gwm-login-tabs" role="tablist" aria-label="登录方式">
         <button type="button" role="tab" aria-selected={tab === 'sms'} className={tab === 'sms' ? 'on' : ''} onClick={() => { setTab('sms'); setNote(''); setInfo(''); }}>短信验证码</button>
+        <button type="button" role="tab" aria-selected={tab === 'password'} className={tab === 'password' ? 'on' : ''} onClick={() => { setTab('password'); setNote(''); setInfo(''); }}>账号密码</button>
         <button type="button" role="tab" aria-selected={tab === 'token'} className={tab === 'token' ? 'on' : ''} onClick={() => { setTab('token'); setNote(''); setInfo(''); }}>Token 登录</button>
       </div>
 
@@ -143,6 +156,23 @@ export function GwmLogin() {
           <span className="gwm-login-inline">使用长城账号登录并读取绑定车辆的车况和位置。</span></div>
         <button type="submit" className="btn accent gwm-login-submit" disabled={!!busy || !phoneValid || code.length < 4} onClick={event => { event.preventDefault(); loginSms(); }}>
           {busy === 'login' ? '登录中…' : '登录长城账号'}</button>
+      </form> : tab === 'password' ? <form onSubmit={event => { event.preventDefault(); loginPwd(); }}>
+        <label className="sr-only" htmlFor="gwm-pwd-phone">手机号</label>
+        <div className="field"><span className="prefix">+86</span>
+          <input id="gwm-pwd-phone" aria-label="手机号" placeholder="请输入手机号" type="tel" inputMode="tel" autoComplete="tel-national"
+            value={phone} readOnly={!!busy} onChange={event => {
+              setPhone(event.target.value.replace(/\D/g, '').slice(0, 11));
+              setNote('');
+            }} /></div>
+        <label className="sr-only" htmlFor="gwm-pwd">密码</label>
+        <div className="field">
+          <input id="gwm-pwd" aria-label="密码" placeholder="请输入密码" type="password" autoComplete="current-password"
+            value={password} readOnly={!!busy} onChange={event => { setPassword(event.target.value); setNote(''); }} /></div>
+        <div className="consent"><button type="button" className={'chk ' + (agree ? 'on' : '')} role="checkbox" aria-checked={agree} aria-label="同意条款"
+          disabled={!!busy} onClick={() => { setNote(''); setAgree(!agree); }}><span><Icon name="check" size={13} /></span>我同意</button>
+          <span className="gwm-login-inline">使用长城账号密码登录并读取绑定车辆的车况和位置。</span></div>
+        <button type="submit" className="btn accent gwm-login-submit" disabled={!!busy || !phoneValid || !password} onClick={event => { event.preventDefault(); loginPwd(); }}>
+          {busy === 'pwd' ? '登录中…' : '密码登录'}</button>
       </form> : <form onSubmit={event => { event.preventDefault(); importTokens(); }}>
         <textarea className="gwm-login-textarea" aria-label="Token 内容" rows={5} placeholder="粘贴抓包得到的 Token（JSON 或 k=v）：gToken / gRefreshToken / userId / ssoToken / beanId / phone"
           value={tokenText} onChange={event => { setTokenText(event.target.value); setNote(''); }} />
