@@ -110,3 +110,47 @@ test('iOS bridge cloudLogout clears cached session synchronously and detects iOS
   assert.equal(isGwmIosNativeWindow({ Capacitor: { isNativePlatform: () => false, getPlatform: () => 'ios' } }), false);
   assert.equal(isGwmIosNativeWindow({}), false);
 });
+
+test('isGwmIosNativeWindow recognizes WKWebView before Capacitor script injection', async () => {
+  const { isGwmIosNativeWindow } = await import('../src/features/vehicle/gwmIosBridge.ts');
+  assert.equal(isGwmIosNativeWindow({
+    navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' },
+  }), true);
+  assert.equal(isGwmIosNativeWindow({
+    navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 9; emulator) AppleWebKit/537.36' },
+  }), false);
+  assert.equal(isGwmIosNativeWindow({
+    Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' },
+  }), true);
+});
+
+test('createRetryingIosTransport queues calls and listeners until native bridge becomes ready', async () => {
+  const { createRetryingIosTransport } = await import('../src/features/vehicle/gwmIosBridge.ts');
+  let ready = false;
+  const calls: string[] = [];
+  let cloudAttached = 0;
+  const plugin = {
+    invoke: async ({ method }: { method: string }) => {
+      calls.push(method);
+      return { result: method === 'cloudStatus' ? '{"loggedIn":true}' : 'ok' };
+    },
+    addListener: async (event: string) => {
+      if (event === 'cloudEvent') cloudAttached++;
+      return { remove: async () => {} } as never;
+    },
+  };
+  const transport = createRetryingIosTransport(plugin, () => ready, { intervalMs: 10, timeoutMs: 2000 });
+  transport.addCloudListener(() => {});
+  transport.addBleListener(() => {});
+  const pending = transport.call('cloudStatus');
+  // Bridge not ready yet: must not have invoked native method yet.
+  assert.deepEqual(calls, []);
+  await new Promise(r => setTimeout(r, 30));
+  assert.deepEqual(calls, []);
+  ready = true;
+  const res = await pending;
+  assert.equal(res, '{"loggedIn":true}');
+  await new Promise(r => setTimeout(r, 80));
+  assert.ok(cloudAttached >= 1);
+  assert.ok(calls.includes('sync'));
+});

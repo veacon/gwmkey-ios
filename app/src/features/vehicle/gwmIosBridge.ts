@@ -180,10 +180,81 @@ type CapacitorLike = {
 
 export function isGwmIosNativeWindow(win?: unknown): boolean {
   const w = (win ?? (typeof window !== 'undefined' ? window : undefined)) as
-    (Record<string, unknown> & { Capacitor?: CapacitorLike }) | undefined;
+    (Record<string, unknown> & { Capacitor?: CapacitorLike; navigator?: { userAgent?: string; maxTouchPoints?: number } }) | undefined;
   const cap = w?.Capacitor;
-  return !!cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()
-    && typeof cap.getPlatform === 'function' && cap.getPlatform() === 'ios';
+  if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()
+      && typeof cap.getPlatform === 'function' && cap.getPlatform() === 'ios') {
+    return true;
+  }
+  // WKWebView timing: window.Capacitor may not be injected yet when JS modules evaluate.
+  // Detect an iOS device by user agent so window.GwmNative is installed synchronously anyway.
+  const ua = w?.navigator?.userAgent ?? '';
+  if (/iPad|iPhone|iPod/i.test(ua) && !/Android/i.test(ua)) return true;
+  if (/Macintosh/i.test(ua) && (w?.navigator?.maxTouchPoints ?? 0) > 1) return true;
+  return false;
+}
+
+type GwmPluginProxy = {
+  invoke(options: { method: string; args?: unknown[] }): Promise<Record<string, unknown>>;
+  addListener(event: 'cloudEvent' | 'bleState', cb: (payload: unknown) => void): Promise<PluginListenerHandle>;
+};
+
+/**
+ * Transport that tolerates Capacitor's native bridge script loading slightly later than the app bundle.
+ * Calls wait for nativePromise to exist, and event listeners keep retrying until attached.
+ */
+export function createRetryingIosTransport(
+  plugin: GwmPluginProxy,
+  bridgeReady: () => boolean,
+  options?: { intervalMs?: number; timeoutMs?: number },
+): GwmIosPluginTransport {
+  const intervalMs = options?.intervalMs ?? 50;
+  const timeoutMs = options?.timeoutMs ?? 12_000;
+
+  const waitReady = (): Promise<void> => new Promise((resolve, reject) => {
+    if (bridgeReady()) { resolve(); return; }
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (bridgeReady()) { clearInterval(timer); resolve(); return; }
+      if (Date.now() - started > timeoutMs) {
+        clearInterval(timer);
+        reject(new Error('iOS 原生桥尚未就绪，请稍后重试'));
+      }
+    }, intervalMs);
+  });
+
+  const attachListener = (event: 'cloudEvent' | 'bleState', cb: (payload: unknown) => void, onAttached?: () => void) => {
+    void (async () => {
+      const deadline = Date.now() + timeoutMs * 2;
+      while (Date.now() < deadline) {
+        try {
+          await waitReady();
+          await plugin.addListener(event, cb);
+          onAttached?.();
+          return;
+        } catch {
+          await new Promise(r => setTimeout(r, Math.max(100, intervalMs * 2)));
+        }
+      }
+    })();
+  };
+
+  return {
+    call: async (method, args = []) => {
+      await waitReady();
+      const out = await plugin.invoke({ method, args });
+      return (out as { result?: unknown })?.result;
+    },
+    addCloudListener: (handler) => {
+      attachListener('cloudEvent', payload => handler(payload as CloudEventPayload));
+    },
+    addBleListener: (handler) => {
+      attachListener('bleState', payload => handler(payload as BleStatePayload), () => {
+        // Pull current snapshot from native as soon as listeners are attached.
+        void plugin.invoke({ method: 'sync', args: [] }).catch(() => { /* next BLE change will push */ });
+      });
+    },
+  };
 }
 
 let installed = false;
@@ -194,19 +265,11 @@ export function installGwmIosBridge(): boolean {
   if (!isGwmIosNativeWindow(window)) return false;
   installed = true;
 
-  const plugin = registerPlugin<{
-    invoke(options: { method: string; args?: unknown[] }): Promise<Record<string, unknown>>;
-    addListener(event: 'cloudEvent' | 'bleState', cb: (payload: unknown) => void): Promise<PluginListenerHandle>;
-  }>('GwmIosBridge');
-
-  const transport: GwmIosPluginTransport = {
-    call: async (method, args = []) => {
-      const out = await plugin.invoke({ method, args });
-      return (out as { result?: unknown })?.result;
-    },
-    addCloudListener: (handler) => plugin.addListener('cloudEvent', payload => handler(payload as CloudEventPayload)),
-    addBleListener: (handler) => plugin.addListener('bleState', payload => handler(payload as BleStatePayload)),
-  };
+  const plugin = registerPlugin<GwmPluginProxy>('GwmIosBridge');
+  const transport = createRetryingIosTransport(plugin, () => {
+    const cap = (window as unknown as { Capacitor?: { nativePromise?: unknown } }).Capacitor;
+    return !!cap && typeof cap.nativePromise === 'function';
+  });
 
   createGwmIosNativeBridge({ transport, getWindow: () => window });
   return true;

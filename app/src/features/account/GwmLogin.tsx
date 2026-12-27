@@ -110,7 +110,7 @@ export function GwmLogin() {
       <p>使用长城账号短信登录，只读取车况。建议使用已授权的小号，避免手机 App 被挤下线。</p>
     </div>
 
-    {!available && <p className="gwm-login-warn">当前页面运行在浏览器预览中，账号登录需要在 Android 安装版内使用。</p>}
+    {!available && <p className="gwm-login-warn">当前页面运行在浏览器预览中，账号登录需要在手机安装版 App 内使用。</p>}
 
     <>
       <div className="gwm-login-tabs" role="tablist" aria-label="登录方式">
