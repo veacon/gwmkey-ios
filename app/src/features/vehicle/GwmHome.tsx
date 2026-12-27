@@ -11,6 +11,7 @@ import { useGwmReadings } from './useGwmReadings';
 import { FuelStats, sample } from './FuelStats';
 import { gwmCloudLogout, readGwmSession } from '../account/gwmAccount';
 import { GwmKeySections } from './GwmKeyPage';
+import { useGwmSwipeBack } from './gwmSwipeBack';
 import './gwmHome.css';
 
 type TabId = 'home' | 'stats' | 'mine';
@@ -40,11 +41,28 @@ export function GwmHome() {
   const navigate = useNavigate();
   const [name, setName] = useState(() => localStorage.getItem(nameKey) || '我的哈弗大狗');
   const [draft, setDraft] = useState<string | null>(null);
-  const [screen, setScreen] = useState<Screen>('home');
+  const [screen, setScreenState] = useState<Screen>('home');
+  const stackRef = useRef<Screen[]>([]);
+  const setScreen = (next: Screen) => {
+    setScreenState(prev => {
+      if (next === prev) return prev;
+      const tabIds: Screen[] = ['home', 'stats', 'mine'];
+      if (tabIds.includes(next)) stackRef.current = [];
+      else stackRef.current = [...stackRef.current, prev].slice(-8);
+      return next;
+    });
+  };
+  const goBackScreen = () => {
+    const stack = stackRef.current;
+    const prev = stack.length ? stack.pop()! : 'home';
+    setScreenState(prev);
+  };
   const [hint, setHint] = useState('');
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [session, setSession] = useState(() => readGwmSession());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useGwmSwipeBack(screen !== 'home', goBackScreen);
 
   useEffect(() => {
     const view = document.querySelector('.app-view');
@@ -90,7 +108,7 @@ export function GwmHome() {
       optionLabels={TABS.map(tab => tab.label)} />, root);
   }
 
-  if (screen === 'address') return <AddressSettings state={address} readings={cloud.readings} back={() => setScreen('mine')} />;
+  if (screen === 'address') return <AddressSettings state={address} readings={cloud.readings} back={goBackScreen} />;
 
   if (screen === 'stats') return <div className="gwm-app gwm-stats">
     <FuelStats key={cloud.vin} name={displayName} live={logged ? cloud.readings : undefined} points={cloud.points} />{renderTabs('stats')}
@@ -99,7 +117,7 @@ export function GwmHome() {
   if (screen === 'key') {
     return <div className="gwm-app gwm-key-screen">
       <header className="gwm-bar">
-        <button type="button" className="gwm-bar-back" aria-label="返回" onClick={() => setScreen('home')}><Icon name="back" size={22} /></button>
+        <button type="button" className="gwm-bar-back" aria-label="返回" onClick={goBackScreen}><Icon name="back" size={22} /></button>
         <h1>蓝牙钥匙</h1>
         <span className="gwm-bar-pad" />
       </header>

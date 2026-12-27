@@ -13,9 +13,9 @@
   font-size: 12px; line-height: 1.5; text-align: center; box-shadow: 0 8px 22px rgba(10, 22, 34, .25); pointer-events: none;
 }
 
-.gwm-bar { display: flex; align-items: center; justify-content: space-between; height: 46px; padding: 0 8px; }
+.gwm-bar { display: flex; align-items: center; justify-content: space-between; height: 50px; padding: max(var(--safe-top, 0px), env(safe-area-inset-top, 0px)) 8px 0; box-sizing: content-box; position: relative; z-index: 20; }
 .gwm-bar h1 { margin: 0; font-size: 17px; font-weight: 600; color: var(--text); }
-.gwm-bar-back { display: grid; place-items: center; width: 38px; height: 38px; border: 0; background: none; color: var(--text); }
+.gwm-bar-back { display: grid; place-items: center; width: 46px; height: 46px; border: 0; background: none; color: var(--text); position: relative; z-index: 25; pointer-events: auto; touch-action: manipulation; }
 .gwm-bar-pad { width: 38px; }
 /* ============ 蓝牙钥匙 ============ */
 .gwm-key-screen { background: var(--bg); color: var(--text); min-height: var(--app-height, 100vh); }

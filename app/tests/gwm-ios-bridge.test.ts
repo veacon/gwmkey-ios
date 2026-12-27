@@ -178,3 +178,29 @@ test('dark theme GWM styles use theme text tokens not hardcoded #17222e on conta
   assert.ok(!css.includes('.gwm-app {\n  position: relative;\n  min-height: var(--app-height, 100vh);\n  box-sizing: border-box;\n  color: #17222e;'), 'gwm-app must not force light-theme text color');
   assert.ok(!css.includes('.gwm-key-screen { background: #f4f6f8; }'), 'gwm-key-screen must follow theme background');
 });
+
+test('GWM swipe back gesture supports edge and middle right-swipes, rejects vertical scroll', async () => {
+  const { isGwmSwipeBackGesture } = await import('../src/features/vehicle/gwmSwipeBack.ts');
+  assert.equal(isGwmSwipeBackGesture({ startX: 5, startY: 200, endX: 90, endY: 212, durationMs: 240, active: true }), true);
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 280, endY: 312, durationMs: 300, active: true }), true);
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 245, endY: 305, durationMs: 180, active: true }), true);
+  // Vertical scroll must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 120, startY: 500, endX: 165, endY: 260, durationMs: 300, active: true }), false);
+  // Small horizontal drift while scrolling must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 195, endY: 340, durationMs: 300, active: true }), false);
+  // Left swipe must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 200, startY: 300, endX: 40, endY: 300, durationMs: 250, active: true }), false);
+});
+
+test('GWM swipe back gesture supports edge and middle right-swipes, rejects vertical scroll', async () => {
+  const { isGwmSwipeBackGesture } = await import('../src/features/vehicle/gwmSwipeBack.ts');
+  assert.equal(isGwmSwipeBackGesture({ startX: 5, startY: 200, endX: 90, endY: 212, durationMs: 240, active: true }), true);
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 280, endY: 312, durationMs: 300, active: true }), true);
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 245, endY: 305, durationMs: 180, active: true }), true);
+  // Vertical scroll must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 120, startY: 500, endX: 165, endY: 260, durationMs: 300, active: true }), false);
+  // Small horizontal drift while scrolling must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 150, startY: 300, endX: 195, endY: 340, durationMs: 300, active: true }), false);
+  // Left swipe must not trigger.
+  assert.equal(isGwmSwipeBackGesture({ startX: 200, startY: 300, endX: 40, endY: 300, durationMs: 250, active: true }), false);
+});

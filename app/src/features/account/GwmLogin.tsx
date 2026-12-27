@@ -8,6 +8,7 @@ import {
 } from './gwmAccount';
 import pkg from '../../../package.json';
 import { exportGwmLogs } from '../vehicle/gwmIosBridge';
+import { useGwmSwipeBack } from '../vehicle/gwmSwipeBack';
 import './account.css';
 import './gwmLogin.css';
 
@@ -32,6 +33,7 @@ export function GwmLogin() {
   const [logMsg, setLogMsg] = useState('');
   const [session] = useState(readGwmSession);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  useGwmSwipeBack(true, () => { if ((window.history.state?.idx ?? 1) > 0) navigate(-1); else navigate('/gwm-key'); });
   const available = gwmCloudAvailable();
   const loggedIn = !!(session.hasGApp || session.loggedIn);
   const phoneValid = /^1\d{10}$/.test(phone);
