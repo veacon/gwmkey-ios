@@ -1,0 +1,711 @@
+import CoreBluetooth
+import Foundation
+import Security
+
+/// CoreBluetooth implementation of the GWM BLE key protocol channel (fff0/fff1/fff2).
+/// Mirrors standalone-apk GwmBleTransport.java: real writes, packet splitting, frame reader,
+/// 6-byte BleBaseResponse parsing and a non-faked key authentication state machine.
+final class GwmIosBle: NSObject {
+    static let serviceUUID = CBUUID(string: "0000fff0")
+    static let writeUUID = CBUUID(string: "0000fff1")
+    static let notifyUUID = CBUUID(string: "0000fff2")
+
+    private let queue = DispatchQueue(label: "com.leapmore.gwm.ble", qos: .userInitiated)
+    private var central: CBCentralManager!
+
+    private struct Nearby {
+        let id: Int
+        let peripheral: CBPeripheral
+        var rssi: Int
+        var name: String
+    }
+
+    private var nearbyOrder: [UUID] = []
+    private var nearby: [UUID: Nearby] = [:]
+    private var nextDeviceId = 1
+
+    private var phase = "WAITING_SCAN"
+    private var detail = ""
+    private var key = "WAITING_AUTHORIZATION"
+    private var keyDetail = "未连接蓝牙钥匙"
+    private var target: CBPeripheral?
+    private var targetName = ""
+    private var writeChar: CBCharacteristic?
+    private var notifyChar: CBCharacteristic?
+    private var channelReady = false
+    private var servicesRequested = false
+    private var subscribeRequested = false
+    private var mtu = 23
+    private var attempts = 0
+    private var autoReconnect = true
+
+    private let maxLogs = 40
+    private var protocolLogs: [[String: Any]] = []
+    private var lastAnswer: [String: Any]? = nil
+
+    private var writeQueue: [Data] = []
+    private var writeInFlight = false
+    private var writeNoResponse = false
+    private var serialCounter = 1
+    private var rxBuffer = Data()
+    private var rxSegments: [Data] = []
+    private var rxAssembling = false
+    private var rxMsgId = -1
+    private var lastRxData = Data()
+    private var lastRxAt: Date = .distantPast
+
+    private var authCipher = Data()
+    private var sessionCipher = Data()
+
+    private var scanWork: DispatchWorkItem?
+    private var connectWork: DispatchWorkItem?
+    private var subscribeWork: DispatchWorkItem?
+    private var writeWatchdog: DispatchWorkItem?
+    private var scanActive = false
+
+    /// Called on main queue whenever state changes with the full BLE snapshot dict.
+    var onChange: (([String: Any]) -> Void)?
+
+    override init() {
+        super.init()
+        central = CBCentralManager(
+            delegate: self,
+            queue: queue,
+            options: [CBCentralManagerOptionShowPowerAlertKey: true]
+        )
+    }
+
+    // MARK: Public bridge entry points (thread-safe, hop onto BLE serial queue)
+
+    func sync() { queue.async { self.emit() } }
+
+    func scan() {
+        queue.async {
+            guard self.central.state != .poweredOn else {
+                self.nearby.removeAll(); self.nearbyOrder.removeAll()
+                self.beginScanOnQueue()
+                return
+            }
+            self.updateLink(self.blockedLink(), "蓝牙尚未就绪")
+            self.central.delegate = self
+            // Triggering a scan after powering on is handled in centralManagerDidUpdateState.
+            self.scanRequestedWhenReady = true
+        }
+    }
+
+    private var scanRequestedWhenReady = false
+
+    func stopScan() {
+        queue.async { self.stopScanOnQueue() }
+    }
+
+    func connect(id: Int) {
+        queue.async {
+            guard let item = self.nearby.values.first(where: { $0.id == id }) else {
+                self.addLog("error", "未找到编号为 \(id) 的蓝牙设备，请重新扫描")
+                self.emit()
+                return
+            }
+            self.stopScanOnQueue()
+            self.attempts = 0
+            self.target = item.peripheral
+            self.targetName = item.name.isEmpty ? "GWM 钥匙设备" : item.name
+            self.key = "WAITING_AUTHORIZATION"
+            self.keyDetail = "正在连接蓝牙钥匙"
+            self.updateLink("CONNECTING", item.name)
+            self.central.connect(item.peripheral, options: nil)
+            self.scheduleConnectTimeout()
+        }
+    }
+
+    func disconnect() {
+        queue.async {
+            self.target = nil
+            self.stopScanOnQueue()
+            self.cancelTimers()
+            if let p = self.peripheral { self.central.cancelPeripheralConnection(p) }
+            self.releasePeripheral()
+            self.key = "WAITING_AUTHORIZATION"
+            self.keyDetail = "未连接蓝牙钥匙"
+            self.updateLink("DISCONNECTED", "")
+        }
+    }
+
+    func retryChannel() {
+        queue.async {
+            guard let p = self.target ?? self.peripheral else { self.scan(); return }
+            self.central.cancelPeripheralConnection(p)
+            self.releasePeripheral()
+            self.target = p
+            self.updateLink("CONNECTING", self.targetName)
+            self.central.connect(p, options: nil)
+            self.scheduleConnectTimeout()
+        }
+    }
+
+    func sendProbe() {
+        queue.async {
+            guard self.channelReady else { self.addLog("error", "协议通道尚未就绪，请先连接车钥匙并订阅通知"); self.emit(); return }
+            self.sendVerifyRandom()
+        }
+    }
+
+    func keyAuthenticated() -> Bool {
+        return queue.sync { self.key == "AUTHENTICATED" && self.channelReady }
+    }
+
+    func requestControl(_ action: String) -> Bool {
+        return queue.sync {
+            guard self.keyAuthenticated() else { return false }
+            let code = GwmIosBle.actionCode(action)
+            guard code > 0 else { return false }
+            self.addLog("info", "下发控车指令 \(GwmIosBle.actionTitle(code)) (action=\(code))")
+            self.enqueueMessage(4, Data([UInt8(code)]))
+            self.emit()
+            return true
+        }
+    }
+
+    func sendCustomFrame(_ msgId: Int, _ hexBody: String) -> Bool {
+        return queue.sync {
+            guard self.channelReady, let body = GwmIosBle.unhex(hexBody) else { return false }
+            self.enqueueMessage(msgId, body)
+            self.emit()
+            return true
+        }
+    }
+
+    func importKeyMaterial(_ authHex: String, _ sessionHex: String) -> String {
+        return queue.sync {
+            if !authHex.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard let data = GwmIosBle.unhex(authHex) else {
+                    addLog("error", "导入失败：AUTH 认证材料不是有效 hex")
+                    emit()
+                    return "err:AUTH 认证材料不是有效 hex"
+                }
+                authCipher = data
+            }
+            if !sessionHex.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard let data = GwmIosBle.unhex(sessionHex) else {
+                    addLog("error", "导入失败：SESSION 会话材料不是有效 hex")
+                    emit()
+                    return "err:SESSION 会话材料不是有效 hex"
+                }
+                sessionCipher = data
+            }
+            self.addLog("info", "已导入认证材料 (AUTH=\(authCipher.count)B, SESSION=\(sessionCipher.count)B)")
+            self.keyDetail = "认证材料已导入；连接车辆或点击随机数探测后自动发起认证"
+            self.emit()
+            return "ok"
+        }
+    }
+
+    func clearKeyMaterial() {
+        queue.async {
+            self.authCipher = Data(); self.sessionCipher = Data()
+            if self.key == "AUTHENTICATED" { self.key = "WAITING_AUTHORIZATION" }
+            self.keyDetail = "已清除本地导入的认证材料"
+            self.addLog("info", self.keyDetail)
+            self.emit()
+        }
+    }
+
+    func snapshot() -> [String: Any] {
+        return queue.sync { self.snapshotDict() }
+    }
+
+    // MARK: BLE helpers on serial queue
+
+    private var peripheral: CBPeripheral? { target }
+
+    private func blockedLink() -> String {
+        switch central.state {
+        case .poweredOff: return "BLUETOOTH_OFF"
+        case .unauthorized: return "PERMISSION_REQUIRED"
+        case .unsupported: return "UNSUPPORTED"
+        default: return "WAITING_SCAN"
+        }
+    }
+
+    private func beginScanOnQueue() {
+        guard central.state == .poweredOn else { updateLink(blockedLink(), "蓝牙不可用或未授权"); return }
+        scanActive = true
+        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        updateLink("SCANNING", "正在扫描附近蓝牙钥匙广播")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.stopScanOnQueue()
+        }
+        scanWork?.cancel()
+        scanWork = work
+        queue.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
+    private func stopScanOnQueue() {
+        scanWork?.cancel(); scanWork = nil
+        if scanActive { central.stopScan() }
+        scanActive = false
+        if phase == "SCANNING" {
+            updateLink(nearby.isEmpty ? "NO_DEVICES" : "SCAN_ENDED", nearby.isEmpty ? "未发现附近 BLE 设备" : "扫描结束")
+        }
+    }
+
+    private func scheduleConnectTimeout() {
+        connectWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.phase == "CONNECTING" || self.phase == "GATT_CONNECTED" else { return }
+            if self.target != nil && !self.channelReady {
+                self.addLog("error", "GATT 连接超时")
+                self.central.cancelPeripheralConnection(self.target!)
+                self.releasePeripheral()
+                self.updateLink("CONNECT_TIMEOUT", "连接超时")
+            }
+        }
+        connectWork = work
+        queue.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
+    private func cancelTimers() {
+        scanWork?.cancel(); connectWork?.cancel(); subscribeWork?.cancel(); writeWatchdog?.cancel()
+        scanWork = nil; connectWork = nil; subscribeWork = nil; writeWatchdog = nil
+    }
+
+    private func releasePeripheral() {
+        peripheral?.delegate = nil
+        target = nil
+        writeChar = nil; notifyChar = nil
+        channelReady = false; servicesRequested = false; subscribeRequested = false
+        writeQueue.removeAll(); writeInFlight = false; writeWatchdog?.cancel()
+        rxBuffer = Data(); rxSegments.removeAll(); rxAssembling = false; rxMsgId = -1
+        mtu = 23
+    }
+
+    private func updateLink(_ next: String, _ message: String) {
+        phase = next
+        detail = message
+        emit()
+    }
+
+    private func addLog(_ dir: String, _ text: String) {
+        protocolLogs.insert(["at": NSNumber(value: Int64(Date().timeIntervalSince1970 * 1000)), "dir": dir, "text": text], at: 0)
+        while protocolLogs.count > maxLogs { protocolLogs.removeLast() }
+    }
+
+    private func emit() {
+        let snap = snapshotDict()
+        let cb = onChange
+        DispatchQueue.main.async { cb?(snap) }
+    }
+
+    private func snapshotDict() -> [String: Any] {
+        let devices: [[String: Any]] = nearbyOrder.compactMap { id in
+            guard let n = nearby[id] else { return nil }
+            let label = n.name.isEmpty ? "BLE 设备 #\(n.id)" : n.name
+            return ["id": n.id, "rssi": n.rssi, "name": label, "isGwm": label.uppercased().hasPrefix("GWM")]
+        }
+        return [
+            "link": phase, "detail": detail, "scanActive": scanActive,
+            "canScan": target == nil, "hasTarget": target != nil, "targetName": targetName,
+            "key": key, "keyDetail": keyDetail, "keyAuthenticated": key == "AUTHENTICATED" && channelReady,
+            "channelReady": channelReady, "mtu": mtu, "materialReady": !authCipher.isEmpty,
+            "devices": devices, "lastAnswer": lastAnswer ?? NSNull(), "protocolLog": protocolLogs,
+        ]
+    }
+
+    // MARK: Framing & writes
+
+    private func encode(_ msgId: Int, _ serial: Int, _ unicode: Int, _ body: Data) -> Data {
+        var d = Data()
+        d.append(UInt8(msgId & 0xff))
+        d.append(UInt8((serial >> 8) & 0xff))
+        d.append(UInt8(serial & 0xff))
+        d.append(UInt8(unicode & 0xff))
+        let len = body.count
+        d.append(UInt8((len >> 8) & 0xff))
+        d.append(UInt8(len & 0xff))
+        d.append(body)
+        return d
+    }
+
+    private func splitPackets(_ msgId: Int, _ serial: Int, _ body: Data) -> [Data] {
+        let maxWrite = target?.maximumWriteValueLength(for: .withoutResponse) ?? 20
+        let limit = max(1, maxWrite - 6)
+        if body.count <= limit { return [encode(msgId, serial, 0x9F, body)] }
+        var packets: [Data] = []
+        var offset = 0, index = 0
+        while offset < body.count {
+            let end = min(body.count, offset + limit)
+            let unicode = index == 0 ? 0xF0 : (end >= body.count ? 0x01 : 0x00)
+            packets.append(encode(msgId, serial, unicode, Data(body[offset..<end])))
+            offset = end
+            index += 1
+        }
+        return packets
+    }
+
+    private func enqueueMessage(_ msgId: Int, _ body: Data) {
+        let serial = serialCounter & 0xffff
+        serialCounter = (serialCounter + 1) & 0xffff
+        let packets = splitPackets(msgId, serial, body)
+        writeQueue.append(contentsOf: packets)
+        addLog("tx", "发送 msgId=\(msgId) serial=\(serial) len=\(body.count) packets=\(packets.count) hex=\(GwmIosBle.hex(body))")
+        drainOneWrite()
+    }
+
+    private func drainOneWrite() {
+        guard !writeInFlight, !writeQueue.isEmpty, let p = target, let ch = writeChar else { return }
+        if !p.canSendWriteWithoutResponse {
+            // CoreBluetooth will call peripheralIsReady(toSendWriteWithoutResponse:) when ready.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.queue.async { self?.drainOneWrite() } }
+            return
+        }
+        let packet = writeQueue.removeFirst()
+        let useNoResp = ch.properties.contains(.writeWithoutResponse) || !ch.properties.contains(.write)
+        writeInFlight = true
+        writeNoResponse = useNoResp
+        let type: CBCharacteristicWriteType = useNoResp ? .withoutResponse : .withResponse
+        p.writeValue(packet, for: ch, type: type)
+        scheduleWriteWatchdog()
+        if useNoResp {
+            queue.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self = self, self.writeInFlight, self.writeNoResponse else { return }
+                self.writeInFlight = false
+                self.drainOneWrite()
+            }
+        }
+    }
+
+    private func scheduleWriteWatchdog() {
+        writeWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.writeInFlight else { return }
+            self.writeInFlight = false
+            self.writeQueue.removeAll()
+            self.addLog("error", "BLE 写入超时，已清空写队列")
+            self.emit()
+        }
+        writeWatchdog = work
+        queue.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    private func sendVerifyRandom() {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 16, &bytes)
+        key = "AUTHENTICATING"
+        keyDetail = "已发送随机数请求 (VerifyRandom, msgId=1)，等待车端应答"
+        updateLink("NOTIFICATIONS_SUBSCRIBED", "AUTH_PROBING")
+        enqueueMessage(1, Data(bytes))
+    }
+
+    private func finishSubscribe() {
+        guard !channelReady, target != nil else { return }
+        subscribeWork?.cancel(); subscribeWork = nil
+        channelReady = true
+        let maxW = target?.maximumWriteValueLength(for: .withoutResponse) ?? 20
+        mtu = maxW + 3
+        keyDetail = "通知已订阅，协议通道就绪"
+        addLog("info", "fff2 通知订阅完成，MTU 写入上限 \(maxW + 3)")
+        sendVerifyRandom()
+    }
+
+    private func receiveBytes(_ data: Data) {
+        if data == lastRxData && Date().timeIntervalSince(lastRxAt) < 0.12 { return }
+        lastRxData = data; lastRxAt = Date()
+        rxBuffer.append(data)
+        while rxBuffer.count >= 6 {
+            let bytes = [UInt8](rxBuffer.prefix(6))
+            let bodyLen = Int(bytes[4]) << 8 | Int(bytes[5])
+            let total = 6 + bodyLen
+            if bodyLen < 0 || bodyLen > 8192 {
+                addLog("error", "收到异常帧长度 \(bodyLen)，重置接收缓冲")
+                rxBuffer.removeAll()
+                break
+            }
+            if rxBuffer.count < total { break }
+            let frame = Data(rxBuffer.prefix(total))
+            rxBuffer.removeFirst(total)
+            let msgId = Int(bytes[0])
+            let unicode = Int(bytes[3])
+            let body = Data(frame.dropFirst(6))
+            switch unicode {
+            case 0x9F: deliverComplete(msgId, body)
+            case 0xF0: rxSegments = [body]; rxAssembling = true; rxMsgId = msgId
+            case 0x00: if rxAssembling { rxSegments.append(body) }
+            case 0x01:
+                if rxAssembling {
+                    rxSegments.append(body)
+                    var joined = Data()
+                    for s in rxSegments { joined.append(s) }
+                    deliverComplete(rxMsgId, joined)
+                }
+                rxSegments.removeAll(); rxAssembling = false; rxMsgId = -1
+            default:
+                addLog("rx", "未知分包标记 0x\(String(format: "%02x", unicode))，按单帧处理")
+                deliverComplete(msgId, body)
+            }
+        }
+    }
+
+    private func deliverComplete(_ msgId: Int, _ body: Data) {
+        if msgId != 0x90 {
+            addLog("rx", "收到消息 msgId=\(msgId) len=\(body.count) hex=\(GwmIosBle.hex(body))")
+            emit()
+            return
+        }
+        guard body.count >= 6 else {
+            addLog("error", "收到过短的 0x90 应答帧 len=\(body.count)")
+            emit()
+            return
+        }
+        let b = [UInt8](body)
+        let answerSerial = Int(b[0]) << 8 | Int(b[1])
+        let answerId = Int(b[2])
+        let stage = Int(b[3])
+        let res = Int(b[4])
+        let errCode = Int(b[5])
+        let hasCtrl = body.count >= 9 && answerId == 4
+        let action = hasCtrl ? Int(b[6]) : nil
+        let result = hasCtrl ? Int(b[7]) : nil
+        let reason = hasCtrl ? Int(b[8]) : nil
+        let ok = errCode == 0 && (result == nil || result == 0)
+        var text: String
+        if ok {
+            text = hasCtrl && action != nil ? "\(GwmIosBle.actionTitle(action!))执行成功" : "车端应答成功"
+        } else {
+            text = GwmIosBle.answerText(errCode) + " (errCode=\(errCode), stage=\(stage), res=\(res))"
+        }
+        var ans: [String: Any] = [
+            "answerSerial": answerSerial, "answerId": answerId, "stage": stage, "res": res,
+            "errCode": errCode, "ok": ok, "text": text, "hex": GwmIosBle.hex(body),
+            "at": NSNumber(value: Int64(Date().timeIntervalSince1970 * 1000)),
+        ]
+        if let a = action { ans["action"] = a }
+        if let r = result { ans["result"] = r }
+        if let r = reason { ans["reason"] = r }
+        lastAnswer = ans
+        addLog(ok ? "rx" : "error", "车端应答 answerId=\(answerId): \(text)")
+        onKeyAnswer(answerId: answerId, ok: ok, text: text)
+        emit()
+    }
+
+    private func onKeyAnswer(answerId: Int, ok: Bool, text: String) {
+        if answerId == 1 {
+            if ok {
+                if !authCipher.isEmpty {
+                    keyDetail = "随机数应答成功，正在发送 AUTH 认证密文 (BleAuth, msgId=2)"
+                    key = "AUTHENTICATING"
+                    updateLink(phase, "AUTHENTICATING")
+                    enqueueMessage(2, authCipher)
+                } else {
+                    key = "WAITING_AUTHORIZATION"
+                    keyDetail = "车端双向通信正常（已收到随机数应答）；车端钥匙认证需要 Ingeek AUTH 密文（可导入认证材料，或先登录云端下发蓝牙钥匙配置）"
+                    updateLink(phase, "KEY_AUTH_MATERIAL_REQUIRED")
+                }
+            } else {
+                key = "AUTH_FAILED"
+                keyDetail = "随机数请求被车端拒绝: " + text
+                updateLink(phase, "KEY_PROBE_REJECTED")
+            }
+        } else if answerId == 2 {
+            if ok {
+                if !sessionCipher.isEmpty {
+                    key = "AUTHENTICATING"
+                    keyDetail = "AUTH 验签通过，正在建立 SESSION 会话 (msgId=3)"
+                    updateLink(phase, "AUTHENTICATING")
+                    enqueueMessage(3, sessionCipher)
+                } else {
+                    key = "AUTHENTICATING"
+                    keyDetail = "AUTH 验签通过；缺少 SESSION 会话材料 (msgId=3)，可继续导入"
+                    updateLink(phase, "SESSION_REQUIRED")
+                }
+            } else {
+                key = "AUTH_FAILED"
+                keyDetail = "BleAuth 认证失败: " + text
+                updateLink(phase, "AUTH_FAILED")
+            }
+        } else if answerId == 3 {
+            if ok {
+                key = "AUTHENTICATED"
+                keyDetail = "车端钥匙会话认证通过 (AUTHENTICATED)"
+                updateLink(phase, "AUTHENTICATED")
+            } else {
+                key = "AUTH_FAILED"
+                keyDetail = "BleSession 会话建立失败: " + text
+                updateLink(phase, "SESSION_FAILED")
+            }
+        }
+    }
+
+    // MARK: Static protocol helpers
+
+    static func hex(_ data: Data) -> String {
+        return data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func unhex(_ text: String) -> Data? {
+        let clean = String(text.uppercased().filter { $0.isHexDigit })
+        if clean.isEmpty || clean.count % 2 != 0 { return nil }
+        var data = Data()
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 2)
+            guard let byte = UInt8(String(clean[idx..<next]), radix: 16) else { return nil }
+            data.append(byte)
+            idx = next
+        }
+        return data
+    }
+
+    static func actionCode(_ action: String) -> Int {
+        switch action.trimmingCharacters(in: .whitespaces) {
+        case "lock", "闭锁", "锁车": return 1
+        case "unlock", "解锁": return 2
+        case "windowClose", "关车窗", "车窗关闭": return 3
+        case "sunroofClose", "关天窗", "天窗关闭": return 4
+        case "tailgate", "后备箱": return 5
+        case "horn", "鸣笛": return 6
+        case "flash", "闪灯": return 7
+        case "hornFlash", "寻车", "鸣笛闪灯": return 8
+        case "leftDoor", "左滑移门": return 9
+        case "rightDoor", "右滑移门": return 10
+        case "boxLock", "开启箱锁": return 11
+        case "trunkOpen", "后背门", "开后背门", "开启后备门": return 12
+        case "trunkClose", "关后备门", "关闭后备门": return 13
+        case "parkRequest", "泊车请求": return 14
+        case "parkStop", "泊车停止": return 15
+        case "parkOff", "泊车熄火": return 16
+        default: return 0
+        }
+    }
+
+    static func actionTitle(_ code: Int) -> String {
+        switch code {
+        case 1: return "闭锁"; case 2: return "解锁"; case 3: return "车窗关闭"; case 4: return "天窗关闭"
+        case 5: return "后背门控制"; case 6: return "鸣笛"; case 7: return "闪灯"; case 8: return "鸣笛闪灯"
+        case 9: return "左滑移门"; case 10: return "右滑移门"; case 11: return "箱锁开启"
+        case 12: return "开启后备门"; case 13: return "关闭后备门"; case 14: return "泊车请求"
+        case 15: return "泊车停止"; case 16: return "泊车熄火"
+        default: return "指令 \(code)"
+        }
+    }
+
+    static func answerText(_ code: Int) -> String {
+        switch code {
+        case 0: return "成功"
+        case 1: return "CRC 校验失败"; case 2: return "输入无效参数"; case 11: return "有效期校验失败"
+        case 16: return "钥匙过期"; case 17: return "车控指令检查失败"; case 24: return "激活条件判断不满足"
+        case 26: return "TBOX 已休眠处于紧急模式"; case 32: return "帧序列错误"; case 33: return "流水号错误"
+        case 37: return "消息 ID 不支持或分包数据丢包"; case 55: return "SK 会话密钥计算失败"
+        case 57: return "验签失败"; case 58: return "AES 加密失败"
+        default: return "车端返回错误码 \(code)"
+        }
+    }
+}
+
+extension GwmIosBle: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn && scanRequestedWhenReady {
+            scanRequestedWhenReady = false
+            beginScanOnQueue()
+        } else if central.state != .poweredOn {
+            updateLink(blockedLink(), "蓝牙状态不可用")
+        } else {
+            emit()
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        if var existing = nearby[peripheral.identifier] {
+            existing.rssi = RSSI.intValue
+            if !name.isEmpty { existing.name = name }
+            nearby[peripheral.identifier] = existing
+        } else {
+            if nearbyOrder.count >= 30 { return }
+            nearby[peripheral.identifier] = Nearby(id: nextDeviceId, peripheral: peripheral, rssi: RSSI.intValue, name: name)
+            nearbyOrder.append(peripheral.identifier)
+            nextDeviceId += 1
+        }
+        if phase != "CONNECTING" { emit() }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connectWork?.cancel(); connectWork = nil
+        target = peripheral
+        peripheral.delegate = self
+        servicesRequested = true
+        keyDetail = "GATT 已连接，正在发现 fff0 服务"
+        updateLink("GATT_CONNECTED", "")
+        peripheral.discoverServices([GwmIosBle.serviceUUID])
+        scheduleConnectTimeout()
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        releasePeripheral()
+        updateLink("CONNECT_FAILED", error?.localizedDescription ?? "GATT 连接失败")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let wasUser = target == nil
+        releasePeripheral()
+        key = "WAITING_AUTHORIZATION"
+        keyDetail = "链路未连接"
+        updateLink(wasUser ? "DISCONNECTED" : "LINK_LOST", error?.localizedDescription ?? "")
+    }
+}
+
+extension GwmIosBle: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard target != nil else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == GwmIosBle.serviceUUID }) else {
+            keyDetail = "未找到蓝牙钥匙服务 fff0"
+            addLog("error", keyDetail)
+            updateLink(phase, "SERVICE_NOT_FOUND")
+            return
+        }
+        peripheral.discoverCharacteristics([GwmIosBle.writeUUID, GwmIosBle.notifyUUID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil, let chars = service.characteristics else { return }
+        writeChar = chars.first(where: { $0.uuid == GwmIosBle.writeUUID })
+        notifyChar = chars.first(where: { $0.uuid == GwmIosBle.notifyUUID })
+        guard writeChar != nil, let nc = notifyChar else {
+            keyDetail = "缺少蓝牙钥匙写特征 fff1 或通知特征 fff2"
+            addLog("error", keyDetail)
+            emit()
+            return
+        }
+        subscribeRequested = true
+        keyDetail = "正在订阅 fff2 通知"
+        peripheral.setNotifyValue(true, for: nc)
+        let work = DispatchWorkItem { [weak self] in self?.finishSubscribe() }
+        subscribeWork = work
+        queue.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if error != nil {
+            addLog("error", "通知订阅失败: " + (error?.localizedDescription ?? ""))
+        }
+        if characteristic.uuid == GwmIosBle.notifyUUID && characteristic.isNotifying {
+            finishSubscribe()
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let e = error { addLog("error", "BLE 写入失败: " + e.localizedDescription) }
+        writeInFlight = false
+        drainOneWrite()
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        drainOneWrite()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let value = characteristic.value else { return }
+        receiveBytes(value)
+    }
+}

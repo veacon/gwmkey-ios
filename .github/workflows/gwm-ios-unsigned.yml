@@ -1,0 +1,42 @@
+name: GWM iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install build dependencies
+        run: |
+          npm install --global pnpm@11.29.0
+          pnpm install --frozen-lockfile
+          gem install --user-install xcodeproj --no-document
+      - name: Typecheck and targeted iOS bridge tests
+        run: |
+          node --experimental-strip-types --test tests/gwm-ios-bridge.test.ts tests/gwm-ble-cloud.test.ts tests/gwm-key-protocol.test.ts
+      - name: Build unsigned IPA
+        run: pnpm package:ios
+      - name: Rename deliverable
+        run: |
+          mkdir -p out
+          cp ios/build/LeapMore-v*-ios.ipa out/GwmKey-v0.4.6-ios-unsigned.ipa
+          ls -la out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GwmKey-iOS-unsigned
+          path: app/out/GwmKey-v0.4.6-ios-unsigned.ipa
+          if-no-files-found: error

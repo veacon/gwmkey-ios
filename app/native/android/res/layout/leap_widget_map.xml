@@ -1,0 +1,34 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:layoutDirection="ltr">
+    <ImageView android:id="@+id/widget_roads" style="@style/LeapWidgetIcon"
+        android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" />
+    <ImageView android:id="@+id/widget_demo_roads" style="@style/LeapWidgetIcon"
+        android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:visibility="gone" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:baselineAligned="false" android:weightSum="100">
+        <ImageView android:id="@+id/widget_map_shade" style="@style/LeapWidgetIcon"
+            android:layout_width="0dp" android:layout_weight="69" android:layout_height="match_parent"
+            android:src="@drawable/leap_widget_side_fade" android:scaleType="fitXY" android:alpha="0.94" />
+    </LinearLayout>
+    <!-- Keep both columns readable without washing out the pin below the summary. -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:weightSum="100">
+        <ImageView android:id="@+id/widget_header_shade" style="@style/LeapWidgetIcon"
+            android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="52" android:alpha="0.94"
+            android:src="@drawable/leap_widget_header_fade" android:scaleType="fitXY" />
+    </LinearLayout>
+    <!-- The centre of the bottom-right 52% by 80% is (0.74, 0.60), independent of pin size. -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:baselineAligned="false">
+        <FrameLayout android:layout_width="0dp" android:layout_weight="48" android:layout_height="match_parent" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="52" android:layout_height="match_parent"
+            android:orientation="vertical">
+            <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="20" />
+            <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="80">
+                <ImageView android:id="@+id/widget_map_pin" style="@style/LeapWidgetIcon"
+                    android:layout_width="25dp" android:layout_height="25dp" android:layout_gravity="center"
+                    android:src="@drawable/leap_widget_icon_car" android:background="@drawable/leap_widget_pin"
+                    android:padding="5dp" android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,179 @@
+.gwm-app {
+  position: relative;
+  min-height: var(--app-height, 100vh);
+  box-sizing: border-box;
+  color: #17222e;
+  font-size: 13px;
+}
+.gwm-app button { font-family: inherit; cursor: pointer; }
+
+.gwm-hint {
+  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 45; max-width: min(86vw, 330px);
+  padding: 9px 14px; border-radius: 12px; background: rgba(25, 38, 50, .93); color: #fff;
+  font-size: 12px; line-height: 1.5; text-align: center; box-shadow: 0 8px 22px rgba(10, 22, 34, .25); pointer-events: none;
+}
+
+.gwm-bar { display: flex; align-items: center; justify-content: space-between; height: 46px; padding: 0 8px; }
+.gwm-bar h1 { margin: 0; font-size: 17px; font-weight: 600; color: #17222e; }
+.gwm-bar-back { display: grid; place-items: center; width: 38px; height: 38px; border: 0; background: none; color: #17222e; }
+.gwm-bar-pad { width: 38px; }
+/* ============ 蓝牙钥匙 ============ */
+.gwm-key-screen { background: #f4f6f8; }
+.gwm-key-body { padding: 0 12px 24px; }
+.gwm-key-body .gwm-key-sections { display: flex; flex-direction: column; gap: 12px; }
+
+/* ============ 我的 ============ */
+.gwm-mine { background: #f4f6f8; padding-bottom: 82px; }
+.gwm-mine-card { display: flex; align-items: center; gap: 12px; margin: 4px 12px 12px; padding: 16px 14px; }
+.gwm-mine-avatar { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: #e8f1f9; color: #2b6fae; flex: none; }
+.gwm-mine-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.gwm-mine-info b { font-size: 16px; font-weight: 600; color: #17222e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gwm-mine-info small { font-size: 11.5px; color: #8b98a6; }
+.gwm-mine-login { flex: none; min-height: 32px; padding: 0 12px; border: 1px solid #d5e0ea; border-radius: 999px; background: #fff; color: #2b6fae; font-size: 12.5px; font-weight: 600; }
+.gwm-mine-list { margin: 0 12px; padding: 0 12px; }
+.gwm-mine-list > button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 13px 0; border: 0; border-top: 1px solid #eef1f4; background: none; text-align: left; }
+.gwm-mine-list > button:first-child { border-top: 0; }
+.gwm-mine-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #f0f5f9; color: #33475a; flex: none; }
+.gwm-mine-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.gwm-mine-txt b { font-size: 14px; font-weight: 600; color: #17222e; }
+.gwm-mine-txt small { font-size: 11.5px; color: #8b98a6; line-height: 1.4; }
+.gwm-mine-list > button > svg:last-child { color: #a9b4bf; flex: none; }
+
+
+.gwm-rename { display: flex; align-items: flex-end; gap: 6px; padding: 14px 0; }
+.gwm-rename label { flex: 1; min-width: 0; font-weight: 600; }
+.gwm-rename input { width: 100%; box-sizing: border-box; border-radius: 8px; margin-top: 8px; border: 1px solid #c3d9ea; padding: 9px; color: #17222e; background: white; font-size: 15px; }
+.gwm-rename button { border: none; padding: 10px; background: #eff4fa; color: #344960; border-radius: 8px; }
+.gwm-rename button[type=submit] { background: #197ec6; color: white; }
+.gwm-rename button:disabled { opacity: .45; }
+.gwm-stats { background: var(--bg); padding: 0 16px 96px; }
+.fuel-week header, .fuel-summary div { display: flex; align-items: center; justify-content: space-between; }
+.fuel-stats h1 { margin: 0; font-size: 23px; }
+.fuel-stats small { font-size: 12px; color: #48647b; }
+.fuel-stats p { font-size: 12px; line-height: 1.65; color: #586f83; margin: 7px 0 16px; overflow-wrap: anywhere; }
+.fuel-stats .card { padding: 18px; margin-bottom: 12px; }
+.fuel-stats .fuel-summary { background: linear-gradient(115deg, #eaf3ff, #f5f9fc); }
+.fuel-summary div { justify-content: flex-start; gap: 6px; font-weight: 600; font-size: 15px; }
+.fuel-summary svg, .fuel-week header span { color: #1673b5; }
+.fuel-summary strong { font-size: 42px; line-height: 1.5; }
+.fuel-summary footer, .fuel-totals { color: #556a7d; }
+.fuel-totals { display: flex; text-align: center; }
+.fuel-totals div { flex: 1; }
+.fuel-totals div + div { border-left: 1px solid #e5ebef; }
+.fuel-totals span { white-space: nowrap; font-size: 11px; display: block; margin-top: 5px; color: #17222e; }
+.fuel-totals b { font-size: clamp(17px, 5vw, 23px); }
+.fuel-week header b { font-size: 15px; }
+.fuel-bars { display: flex; align-items: flex-end; margin-top: 20px; }
+.fuel-bars button { flex: 1; border: none; background: none; color: #526a7e; font-size: 12px; padding: 0; }
+.fuel-bars i { display: block; width: 14px; margin: 6px auto; border-radius: 5px; background: #a2d4fa; }
+.fuel-bars [aria-pressed=true] i { background: #2188d7; }
+.fuel-bars [aria-pressed=true] { color: #1673b5; font-weight: 700; }
+.gwm-dashboard { padding-bottom: calc(84px + var(--nav-bottom)); }
+/* Name and refresh share a baseline. The three readings share an icon column. */
+.gwm-dashboard .hero {
+  --hero-left: clamp(16px, 5.6vw, 26px);
+  --hero-right: var(--hero-left);
+  --reading-gap: 8px;
+  flex-shrink: 0;
+  padding-top: max(calc(var(--safe-top, 0px) + 8px), calc(var(--page-top) - 14px));
+}
+.gwm-dashboard .hero-top { align-items: center; }
+.gwm-dashboard .hero-title > .name { font-size: 20px; font-weight: 600; letter-spacing: 0; }
+.gwm-dashboard .home-range { min-height: 0; margin: 7px 0 5px; gap: var(--reading-gap); align-items: center; pointer-events: none; }
+.gwm-dashboard .energy-val { margin: 0; font-size: 34px; line-height: 38px; font-weight: 650; }
+.gwm-dashboard .energy-val i { font-size: 17px; font-weight: 500; letter-spacing: 0; }
+.gwm-road, .gwm-status-icon-slot, .gwm-location svg { flex: none; width: 20px; color: var(--home-ink); }
+.gwm-road { height: 22px; }
+.gwm-status-icon-slot { display: grid; place-items: center; }
+.gwm-dashboard .hero-metrics .sub { margin: 0; }
+.gwm-dashboard .hero-metrics .hero-state { gap: var(--reading-gap); color: inherit; }
+.gwm-dashboard .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gwm-dashboard :is(.act,.gwm-model,.climate-link) { border: 0; background: transparent; padding: 0; color: inherit; }
+.gwm-dashboard .climate-link { padding: 12px 14px; }
+.gwm-model { position: absolute; bottom: var(--action-space); width: 90%; left: 5%; }
+.gwm-model img { display: block; width: 100%; height: auto; max-height: calc(var(--stage-height) - var(--page-top) - 70px); object-fit: contain; }
+.gwm-mine .appbar { margin-bottom: 14px; }
+.gwm-app.gwm-mine, .gwm-stats { background: var(--bg); }
+.gwm-app:is(.gwm-mine,.gwm-stats) .card { border-radius: 22px; box-shadow: 0 2px 14px #1c35500c; }
+.gwm-stats .appbar { padding-inline: 0; }
+.gwm-mine .gwm-mine-ic { border-radius: 50%; color: var(--accent); }
+.gwm-dashboard .climate-link { width: 100%; height: 100%; }
+.gwm-dashboard .hero { height: calc(var(--stage-height) + var(--action-space) + 17px); }
+@media (max-height: 700px) {
+  .fuel-stats .card { padding: 13px 16px; margin-bottom: 9px; }
+  .fuel-stats .fuel-summary strong { line-height: 1.25; }
+  .fuel-stats p { margin: 2px 0 10px; }
+  .fuel-bars { margin-top: 9px; }
+  .fuel-stats .fuel-week { padding-block: 10px; margin-bottom: 5px; }
+}
+
+
+.gwm-dashboard .hero-metrics :is(.sub, .gwm-location) {
+  font-family: inherit;
+  font-size: clamp(11px, 3.45vw, 13px);
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--home-ink);
+  font-variant-numeric: tabular-nums;
+}
+.gwm-dashboard .hero-metrics .sub > span + span::before { margin-inline: clamp(4px, 2vw, 10px); }
+.gwm-location { display: flex; align-items: center; gap: var(--reading-gap); margin-top: 5px; pointer-events: none; }
+.gwm-location svg { height: 16px; }
+.gwm-location span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwm-dashboard .gwm-pressures { display: flex; flex-direction: column; padding: 12px; background: linear-gradient(145deg,#f2f7fd,#e6eef6); color: var(--tile-ink); }
+.gwm-pressures header { display: flex; align-items: baseline; justify-content: space-between; }
+.gwm-pressures small { font-size: 11px; color: #51667a; }
+.gwm-wheel-grid { position: relative; flex: 1; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
+.gwm-suv { position: absolute; width: 42%; height: 88%; left: 29%; top: 6%; }
+.gwm-wheel-grid > div { display: flex; flex-direction: column; text-align: center; justify-self: start; z-index: 1; }
+.gwm-wheel-grid > div:nth-of-type(even) { justify-self: end; }
+.gwm-wheel-grid b { font: 600 clamp(14px,4.5vw,19px)/1.25 var(--numeric); }
+@media (max-width: 350px) {
+  .gwm-dashboard .gwm-pressures { padding: 8px; }
+  .gwm-stats .fuel-stats .fuel-totals { padding-inline: 6px; font-size: 12px; }
+}
+
+.gwm-air { display: flex; flex-direction: column; min-height: var(--app-height, 100vh); background: var(--bg); }
+.gwm-air .gwm-defrost { left: 50%; transform: translateX(-50%); }
+.gwm-air .climate-cabin { flex-basis: clamp(296px, 53vh, 480px); }
+.gwm-air .cabin-map { height: 100%; max-height: 410px; }
+.gwm-air .cabin-stage { max-width: 100%; }
+.gwm-air .climate-deck { box-shadow: 0 -5px 24px #192b4209; }
+.gwm-dashboard .gwm-bt-card {
+  display: flex; flex-direction: column; padding: 12px;
+  color: var(--tile-ink); background: linear-gradient(145deg,#eff7ff,#dcecff);
+}
+.gwm-bt-card button { border: 0; color: inherit; padding: 0; }
+.gwm-bt-open { flex: 1; display: flex; flex-direction: column; background: transparent; }
+.gwm-bt-open .tile-title { display: flex; width: 100%; align-items: center; justify-content: space-between; }
+.gwm-bt-open .tile-title svg { color: #69839e; }
+.gwm-bt-status { display: flex; align-items: center; flex: 1; gap: 9px; font-size: 13px; color: #506982; }
+.gwm-bt-symbol { display: grid; place-items: center; width: 36px; height: 36px; background: #ffffffce; border-radius: 50%; color: var(--accent); }
+.gwm-bt-status[data-phase=error] { color: #b43726; }
+.gwm-find { display: flex; align-items: center; justify-content: center; gap: 7px; height: 42px;
+  background: white; border-radius: 24px; font-size: 14px; box-shadow: var(--disc-shadow); }
+.gwm-bt-card button:active { opacity: .66; }
+@media (max-width: 350px) {
+  .gwm-dashboard .gwm-bt-card { padding: 9px; }
+  .gwm-bt-status { gap: 5px; font-size: 12px; }
+  .gwm-bt-symbol { width: 30px; height: 30px; }
+}
+.gwm-sync { background: #ffffff8c; border: none; border-radius: 18px; padding: 8px 12px; color: #254563; font-size: 12px; }
+.gwm-account-notice { display: grid; gap: 6px; padding: 10px 18px; background: #d8e6f4; font-size: 13px; color: #883815; }
+.gwm-account-notice select { width: 100%; padding: 10px; border: none; border-radius: 12px; background: white; color: #203850; }
+.gwm-window-alert { position: absolute; z-index: 5; pointer-events: none; top: 24%; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; white-space: nowrap; background: #fff4df; color: #9a460b; font-size: clamp(11px,3.2vw,13px); padding: 5px 11px; border-radius: 13px; box-shadow: 0 3px 8px #80400012; }
+.gwm-window-alert::after { content:''; position:absolute; top:100%; left:calc(50% - 6px); border:6px solid transparent; border-top-color:#fff4df; }
+.gwm-dashboard .hero-actions .act:disabled, .gwm-dashboard .gwm-find:disabled { opacity: .56; }
+
+.gwm-key-note { font-size: 12px; color: var(--text2); text-align: center; margin: 8px 0 0; }
+.gwm-address { background: #f2f5fa; padding-bottom: 28px; }
+.gwm-address .card { margin: 12px 16px; padding: 16px; background: #fff; border-radius: 20px; }
+.gwm-address h2 { font-size: 16px; margin: 0; }
+.gwm-address p { font-size: 13px; color: #52677c; line-height: 1.6; margin: 8px 0; }
+.gwm-address input, .gwm-address select { padding: 11px; font-size: 14px; color: #1e3346; border-radius: 12px; background: #f2f6fa; border: none; }
+.gwm-address input { width: 100%; min-width: 0; }
+.gwm-address label, .gwm-place-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.gwm-place-row button { flex: none; color: var(--accent); border: 0; padding: 10px; background: none; }
+.gwm-place-row button:disabled { opacity: .5; }
+.gwm-address .btn { margin-top: 8px; width: 100%; }
+.gwm-address p[role=alert] { color: #a13c23; margin: 10px 20px; }

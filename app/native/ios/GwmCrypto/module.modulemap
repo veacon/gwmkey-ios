@@ -1,0 +1,4 @@
+module GwmCrypto {
+    header "GwmCrypto.h"
+    export *
+}
