@@ -33,3 +33,7 @@ PRIVATE-*
 *.ipa
 *.hap
 build-output/
+
+# local build log downloads
+gwm_fail.log
+gwm_build.log
