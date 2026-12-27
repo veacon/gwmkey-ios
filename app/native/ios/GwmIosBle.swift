@@ -18,6 +18,7 @@ final class GwmIosBle: NSObject {
         let peripheral: CBPeripheral
         var rssi: Int
         var name: String
+        var advData: Data
     }
 
     private var nearbyOrder: [UUID] = []
@@ -30,6 +31,7 @@ final class GwmIosBle: NSObject {
     private var keyDetail = "未连接蓝牙钥匙"
     private var target: CBPeripheral?
     private var targetName = ""
+    private var targetVin = ""
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
     private var channelReady = false
@@ -104,7 +106,7 @@ final class GwmIosBle: NSObject {
         queue.async { self.stopScanOnQueue() }
     }
 
-    func connect(id: Int) {
+    func connect(id: Int, vin: String = "") {
         queue.async {
             guard let item = self.nearby.values.first(where: { $0.id == id }) else {
                 self.addLog("error", "未找到编号为 \(id) 的蓝牙设备，请重新扫描")
@@ -115,9 +117,21 @@ final class GwmIosBle: NSObject {
             self.attempts = 0
             self.target = item.peripheral
             self.targetName = item.name.isEmpty ? "GWM 钥匙设备" : item.name
+            self.targetVin = vin.uppercased()
             self.key = "WAITING_AUTHORIZATION"
             self.keyDetail = "正在连接蓝牙钥匙"
             self.updateLink("CONNECTING", item.name)
+            // Path A (CalculateByVin): derive the 6-digit pairing code locally from VIN + the
+            // `06 FF` random in the advertisement, so it is available even when the vehicle does
+            // not echo a plaintext code over ffe1 (Ingeek encrypted link).
+            if self.targetVin.count == 17, let rnd = GwmIosBle.pairingRandom(fromAdvertisement: item.advData),
+               let code = GwmIosBle.pairingCode(vin: self.targetVin, random: rnd) {
+                self.lastPairCode = code
+                self.pairCodeAt = Int64(Date().timeIntervalSince1970 * 1000)
+                self.addLog("info", "已按 VIN 计算 6 位配对码（CalculateByVin）: \(code)")
+            } else if self.targetVin.count != 17 {
+                self.addLog("warn", "未提供 17 位 VIN，无法本地计算配对码，将依赖 ffe1 明文嗅探")
+            }
             self.central.connect(item.peripheral, options: nil)
             self.scheduleConnectTimeout()
         }
@@ -620,6 +634,42 @@ final class GwmIosBle: NSObject {
         return data
     }
 
+    /// Compute the 6-digit pairing code from the VIN and the 4-byte random carried in the
+    /// vehicle BLE advertisement (marker `06 FF`). Mirrors the Ingeek SDK "CalculateByVin" path
+    /// (com.ingeek.key.internal.components.c.i.d.O00000o / O00000o0):
+    ///   df   = first 4 bytes of MD5(MD5(VIN).digest).digest   (derivation factor)
+    ///   code = ((df[1]<<16) | (df[2]<<8) | df[3]) ^ random24  mod 1_000_000
+    ///   if code < 100_000 { code += 100_000 }                 (pad to a 6-digit number)
+    static func pairingCode(vin: String, random: Data) -> String? {
+        guard random.count >= 4, vin.count == 17 else { return nil }
+        let vinUpper = vin.uppercased()
+        // df = MD5(MD5(VIN).digest).digest (first 4 bytes), matching the Ingeek "CalculateByVin"
+        // chain: md5(vin) -> digest bytes -> md5(those bytes) -> digest bytes -> first 4 bytes.
+        guard let d1 = unhex(GwmCrypto.md5Hex(vinUpper)),
+              let d2 = unhex(GwmCrypto.md5Hex(d1)), d2.count >= 4 else { return nil }
+        let df = [UInt8](d2.prefix(4))
+        let rnd = [UInt8](random.prefix(4))
+        // Skip byte 0, combine bytes 1..3 as a 24-bit big-endian value.
+        let df24 = (Int(df[1]) << 16) | (Int(df[2]) << 8) | Int(df[3])
+        let rnd24 = (Int(rnd[1]) << 16) | (Int(rnd[2]) << 8) | Int(rnd[3])
+        var code = (df24 ^ rnd24) % 1_000_000
+        if code < 100_000 { code += 100_000 }
+        return String(format: "%06d", code)
+    }
+
+    /// Extract the 4-byte pairing random from raw advertisement bytes. The SDK searches for the
+    /// marker `06 ff` and takes the next 4 bytes (big-endian).
+    static func pairingRandom(fromAdvertisement bytes: Data) -> Data? {
+        let b = [UInt8](bytes)
+        guard b.count >= 6 else { return nil }
+        for i in 0...(b.count - 6) {
+            if b[i] == 0x06 && b[i + 1] == 0xff {
+                return Data(b[(i + 2)..<(i + 6)])
+            }
+        }
+        return nil
+    }
+
     static func actionCode(_ action: String) -> Int {
         switch action.trimmingCharacters(in: .whitespaces) {
         case "lock", "闭锁", "锁车": return 1
@@ -681,13 +731,21 @@ extension GwmIosBle: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        var advData = Data()
+        if let mfr = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, !mfr.isEmpty {
+            advData = mfr
+        } else if let sd = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
+                  let first = sd.values.first(where: { !$0.isEmpty }) {
+            advData = first
+        }
         if var existing = nearby[peripheral.identifier] {
             existing.rssi = RSSI.intValue
             if !name.isEmpty { existing.name = name }
+            if !advData.isEmpty { existing.advData = advData }
             nearby[peripheral.identifier] = existing
         } else {
             if nearbyOrder.count >= 30 { return }
-            nearby[peripheral.identifier] = Nearby(id: nextDeviceId, peripheral: peripheral, rssi: RSSI.intValue, name: name)
+            nearby[peripheral.identifier] = Nearby(id: nextDeviceId, peripheral: peripheral, rssi: RSSI.intValue, name: name, advData: advData)
             nearbyOrder.append(peripheral.identifier)
             nextDeviceId += 1
         }

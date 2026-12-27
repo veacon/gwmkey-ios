@@ -192,7 +192,7 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         case "stopScan":
             ble.stopScan(); call.resolve(["result": "ok"]); return
         case "connect":
-            ble.connect(id: intArg(call, 0)); call.resolve(["result": "ok"]); return
+            ble.connect(id: intArg(call, 0), vin: strArg(call, 1)); call.resolve(["result": "ok"]); return
         case "disconnect":
             ble.disconnect(); call.resolve(["result": "ok"]); return
         case "sync":

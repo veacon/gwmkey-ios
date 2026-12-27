@@ -25,7 +25,10 @@ enum GwmCrypto {
     }
 
     static func md5Hex(_ text: String) -> String {
-        let data = Data(text.utf8)
+        md5Hex(Data(text.utf8))
+    }
+
+    static func md5Hex(_ data: Data) -> String {
         var out = [CChar](repeating: 0, count: 33)
         if data.isEmpty { gwm_md5_hex("", 0, &out) }
         else { data.withUnsafeBytes { raw in gwm_md5_hex(raw.baseAddress, data.count, &out) } }

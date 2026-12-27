@@ -384,7 +384,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
       <Section title="蓝牙钥匙连接" className="gwm-ble-sec">
           {(snapshot as { pairCode?: string; pairCodeAt?: number }).pairCode ? (
             <div className="gwm-paircode-card" role="status">
-              <div className="gwm-eyebrow">检测到蓝牙配对码（请填入系统配对弹窗）</div>
+              <div className="gwm-eyebrow">已计算 6 位配对码（请填入系统配对弹窗）</div>
               <div className="gwm-paircode-digits">{((snapshot as { pairCode?: string }).pairCode || '').split('').join(' ')}</div>
               <small>收到时间：{(snapshot as { pairCodeAt?: number }).pairCodeAt ? new Date((snapshot as { pairCodeAt?: number }).pairCodeAt!).toLocaleTimeString('zh-CN') : '刚刚'}</small>
               {Date.now() - ((snapshot as { pairCodeAt?: number }).pairCodeAt || 0) > 60_000 && <small className="gwm-paircode-warn">已超过 1 分钟：配对码每次连接都会变化，此码可能已失效，请重新触发配对后再看新码。</small>}
@@ -399,8 +399,8 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
         {mode !== 'native' && <Hint kind="warn" icon="alert">请在手机安装版 App 中使用蓝牙钥匙功能。</Hint>}
           <details className="gwm-material-details">
             <summary>首次配对要输入 6 位配对码怎么办？</summary>
-            <p className="gwm-muted">配对码不是云端参数，而是车端在蓝牙握手时动态生成、每次不同的 PIN。本页会在蓝牙数据里自动识别 6 位数字并显示在上方卡片；若车端只通过 Ingeek 加密会话下发，这里收不到明文。</p>
-            <p className="gwm-muted">提示：iOS 系统蓝牙配对是「一次绑定长期有效」。如果车端码只在加密会话里下发，最省事的办法是先用官方 App 在这台 iPhone 上配对成功一次（iOS 记住配对关系后，之后用本 App 连接蓝牙通常不再弹配对码框）。配对成功后也可以回本页用云端配置同步 keyId 与下载状态。</p>
+            <p className="gwm-muted">配对码由本机根据 VIN + 车端广播随机数本地计算（Ingeek「CalculateByVin」算法），点「连接」后自动算出并显示在上方卡片，无需等待车端明文下发。把它填入 iOS 系统「蓝牙配对请求」弹窗即可完成配对。</p>
+            <p className="gwm-muted">提示：配对码依赖 17 位 VIN 和车端广播里的随机数，每次连接可能不同。iOS 系统蓝牙配对是「一次绑定长期有效」，配对成功后再次连接通常不再弹框。</p>
           </details>
         <div className="gwm-key-actions">
           {phase === 'scanning' ? <button type="button" className="btn secondary gwm-main-btn" onClick={() => void gwmKeySession.stopScan()}>停止扫描</button> :
@@ -437,7 +437,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
           {sortedDevices.map(item => <div className="gwm-device-row" key={item.id}>
             <span className="gwm-device-icon"><Icon name="bluetooth" size={19} /></span>
             <span className="gwm-device-name"><b>{item.name}{deviceRank(item.name) === 0 ? ' · 本车钥匙' : (item.name.toUpperCase().startsWith('GWM') ? ' · 疑似车钥匙' : '')}</b><small>{item.rssi == null ? '' : `信号 ${item.rssi} dBm`}</small></span>
-            <button type="button" disabled={phase === 'connecting'} onClick={() => void gwmKeySession.connect(item)}>连接</button>
+            <button type="button" disabled={phase === 'connecting'} onClick={() => void gwmKeySession.connect(item, effectiveVin)}>连接</button>
           </div>)}
         </div>}
       </Section>

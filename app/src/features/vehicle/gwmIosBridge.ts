@@ -126,7 +126,7 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
   for (const method of ['scan', 'stopScan', 'disconnect', 'sync', 'keySendProbe', 'keyClearMaterial', 'keyRetryChannel']) {
     native[method] = (...args: unknown[]) => { callAsync(method, args); };
   }
-  native.connect = (id: unknown) => { callAsync('connect', [Number(id) || 0]); };
+  native.connect = (id: unknown, vin?: unknown) => { callAsync('connect', [Number(id) || 0, String(vin ?? '')]); };
   native.bluetoothSettings = () => { void 0; };
   native.appPermissions = () => { void 0; };
   native.locationSettings = () => { void 0; };

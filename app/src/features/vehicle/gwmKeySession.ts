@@ -41,7 +41,7 @@ type NativePhase = 'scanning' | 'connecting' | 'connected' | 'idle' | 'error';
 type WebGwmNative = {
   scan(): void;
   stopScan(): void;
-  connect(id: number): void;
+  connect(id: number, vin?: string): void;
   disconnect(): void;
   sync(): void;
 };
@@ -264,12 +264,12 @@ export class GwmKeySession {
     this.log('info', '扫描已停止。');
   }
 
-  async connect(device: GwmDevice) {
+  async connect(device: GwmDevice, vin?: string) {
     if (this.snapshot.mode !== 'native') return;
     this.update({ phase: 'connecting', device, error: null });
     this.log('info', '正在建立 BLE GATT 诊断连接。');
     try {
-      if (this.web) this.web.connect(Number(device.address));
+      if (this.web) this.web.connect(Number(device.address), vin ?? '');
       else await nativeKey.connect({ address: device.address });
     }
     catch (error) {
