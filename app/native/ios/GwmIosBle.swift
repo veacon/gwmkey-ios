@@ -68,7 +68,6 @@ final class GwmIosBle: NSObject {
     private var lastTargetName = ""
     private var lastTargetVin = ""
     private var lastTargetId = -1
-    private var autoReconnectTargetId = -1
     private var autoConnectTargetVin = ""
     private var autoConnectTargetName = ""
 
@@ -245,7 +244,8 @@ final class GwmIosBle: NSObject {
 
     /// Auto-reconnect to the last known target (survives background/relaunch). If the target is
     /// still in `nearby`, connect directly; otherwise start a scan and match by stored VIN/name.
-    func autoReconnect() {
+    /// (Named `resumeConnection` to avoid colliding with the `autoReconnect` Bool property.)
+    func resumeConnection() {
         queue.async {
             guard self.key != "AUTHENTICATED" || !self.channelReady else {
                 self.emit()
@@ -270,7 +270,7 @@ final class GwmIosBle: NSObject {
         queue.async {
             let v = vin.trimmingCharacters(in: .whitespaces).uppercased()
             if v.isEmpty {
-                self.autoReconnect()
+                self.resumeConnection()
                 return
             }
             if self.target != nil && self.targetVin == v {
@@ -938,7 +938,7 @@ extension GwmIosBle: CBCentralManagerDelegate {
             addLog("info", "检测到意外断开，1.5 秒后自动重连")
             queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self = self, self.target == nil else { return }
-                self.autoReconnect()
+                self.resumeConnection()
             }
         }
     }
