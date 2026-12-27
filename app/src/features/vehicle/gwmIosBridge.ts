@@ -28,6 +28,7 @@ type BridgeDeps = {
     GwmNative?: Record<string, unknown>;
     __gwmNativeEvent?: (event: unknown) => void;
     gwmRender?: (payload: unknown) => void;
+    gwmAddressResult?: (id: number, address: string, error?: string) => void;
   }) | undefined;
 };
 
@@ -109,11 +110,18 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
     },
     exportLogs: (): Promise<unknown> => deps.transport.call('exportLogs', []),
 
-    // No-op native settings helpers (UI handles unsupported location/theme features gracefully).
-    locationSettingsJson: (): string => '{"enabled":false,"gps":true,"places":[]}',
-    saveLocationSettings: (): boolean => false,
-    disableAmap: (): boolean => false,
-    resolveLocation: (_id: number, _lon: number, _lat: number): void => {},
+    // Location/address settings are backed by native GwmIosLocation (keychain + Amap regeo).
+    locationSettingsJson: () => deps.transport.call('locationSettingsJson'),
+    saveLocationSettings: (key: string, gps: boolean, places: string) =>
+      deps.transport.call('saveLocationSettings', [key, gps, places]),
+    disableAmap: () => deps.transport.call('disableAmap'),
+    resolveLocation: (id: number, lon: number, lat: number) => {
+      void deps.transport.call('resolveLocation', [lon, lat]).then(value => {
+        if (!disposed) deps.getWindow()?.gwmAddressResult?.(id, typeof value === 'string' ? value : '');
+      }).catch(err => {
+        if (!disposed) deps.getWindow()?.gwmAddressResult?.(id, '', err?.message || '高德查询失败');
+      });
+    },
     selectVehicle: (_revision: string, _index: number): void => {},
     setTheme: (_theme: string): void => {},
     setAutoConnect: (_enabled: boolean): void => {},

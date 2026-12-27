@@ -11,6 +11,7 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private let gateway = GwmCloudGateway.shared
+    private let location = GwmIosLocation()
     private lazy var ble = GwmIosBle()
     private let cloudQueue = DispatchQueue(label: "com.leapmore.gwm.cloud", qos: .userInitiated)
     private let busyLock = NSLock()
@@ -172,6 +173,17 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func invoke(_ call: CAPPluginCall) {
         let method = call.getString("method") ?? ""
         switch method {
+        case "locationSettingsJson", "saveLocationSettings", "disableAmap", "resolveLocation":
+            location.perform(method, args: call.getArray("args") ?? []) { value in
+                DispatchQueue.main.async {
+                    if let message = value as? String, message.hasPrefix("err:") {
+                        call.reject(String(message.dropFirst(4)))
+                    } else {
+                        call.resolve(["result": value])
+                    }
+                }
+            }
+            return
         case "exportLogs":
             DispatchQueue.main.async { self.presentLogShareSheet() }
             appendLog("用户打开了诊断日志导出分享面板")

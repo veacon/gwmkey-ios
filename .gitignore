@@ -32,3 +32,4 @@ PRIVATE-*
 *.aab
 *.ipa
 *.hap
+build-output/

@@ -36,7 +36,7 @@ license = gm_group.files.find { |file| file.path == 'GmSSL-LICENSE.txt' } || gm_
 main.resources_build_phase.add_file_reference(license, true)
 
 shared_widget_sources = %w[VehicleActionIntent.swift LeapWidgetStorage.swift WidgetSnapshot.swift QuickVehicleIntent.swift DirectQuickRuntime.swift BackendTransport.swift]
-(%w[LeapPlugins.swift WidgetPreview.swift ReleasePackage.swift LeapLanPlugin.swift LeapMapPlugin.swift LeapGlassNavigationPlugin.swift LeapCheckInPlugin.swift LeapTripPlugin.swift TripRecorder.swift RecordingCadence.swift TripRecordingStore.swift VehicleShortcuts.swift RecordingShortcuts.swift LauncherShortcuts.swift VehicleKeyGrant.swift VehicleKeyProtocol.swift VehicleKeyDiagnostics.swift VehicleKeyTransport.swift VehicleBluetoothPlugin.swift PairedVehicleGrant.swift PairedVehicleEnvelope.swift PairedVehicleDevice.swift GwmIosCrypto.swift GwmIosCloud.swift GwmIosBle.swift GwmIosBridgePlugin.swift] + shared_widget_sources).each do |name|
+(%w[LeapPlugins.swift WidgetPreview.swift ReleasePackage.swift LeapLanPlugin.swift LeapMapPlugin.swift LeapGlassNavigationPlugin.swift LeapCheckInPlugin.swift LeapTripPlugin.swift TripRecorder.swift RecordingCadence.swift TripRecordingStore.swift VehicleShortcuts.swift RecordingShortcuts.swift LauncherShortcuts.swift VehicleKeyGrant.swift VehicleKeyProtocol.swift VehicleKeyDiagnostics.swift VehicleKeyTransport.swift VehicleBluetoothPlugin.swift PairedVehicleGrant.swift PairedVehicleEnvelope.swift PairedVehicleDevice.swift GwmIosCrypto.swift GwmIosCloud.swift GwmIosBle.swift GwmIosLocation.swift GwmIosBridgePlugin.swift] + shared_widget_sources).each do |name|
   FileUtils.cp(File.join(native, name), File.join(project_root, 'App'))
   add_source(app_group, main, name)
 end

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppBar } from '../../ui/components';
 import { Icon } from '../../ui/Icon';
 import { mapPoint } from './mapPoint';
@@ -8,21 +8,36 @@ type Place = { name: string; lat: number; lon: number };
 type Config = { enabled: boolean; gps: boolean; places?: Place[]; error?: boolean };
 const host = window as unknown as {
   GwmNative?: {
-    locationSettingsJson(): string;
-    saveLocationSettings(key: string, gps: boolean, places: string): boolean;
-    disableAmap(): boolean;
+    locationSettingsJson(): string | Promise<string>;
+    saveLocationSettings(key: string, gps: boolean, places: string): boolean | Promise<boolean>;
+    disableAmap(): boolean | Promise<boolean>;
     resolveLocation(id: number, lon: number, lat: number): void;
   };
-  gwmAddressResult?: (id: number, address: string) => void;
+  gwmAddressResult?: (id: number, address: string, error?: string) => void;
 };
-function load(): Config {
-  try { return JSON.parse(host.GwmNative!.locationSettingsJson()); }
-  catch { return { enabled: false, gps: false, error: true }; }
-}
 
 let sequence = 0;
 export function useVehicleAddress(readings: Readings) {
-  const [config, setConfig] = useState(load);
+  const [config, setConfig] = useState<Config>({ enabled: false, gps: false });
+  const [loading, setLoading] = useState(true);
+  const revision = useRef(0);
+  const reload = useCallback(async () => {
+    const request = ++revision.current;
+    setLoading(true);
+    try {
+      const next: Config = JSON.parse(await host.GwmNative!.locationSettingsJson());
+      if (typeof next?.enabled !== 'boolean' || typeof next.gps !== 'boolean' || next.error ||
+          (next.places != null && !Array.isArray(next.places))) throw new Error();
+      if (revision.current === request) setConfig(next);
+      return true;
+    } catch {
+      if (revision.current === request) setConfig({ enabled: false, gps: false, error: true });
+      return false;
+    } finally {
+      if (revision.current === request) setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void reload(); return () => { revision.current++; }; }, [reload]);
   const { point, address } = readings;
   const nearby = point && config.places?.find(p => Math.hypot(
     (p.lat - point.lat) * 111320, (p.lon - point.lon) * 111320 * Math.cos(point.lat * Math.PI / 180)
@@ -33,8 +48,8 @@ export function useVehicleAddress(readings: Readings) {
     if (!point || direct || !config.enabled) return;
     const id = ++sequence;
     const mapped = mapPoint({ ...point, at: 0, coordinate: config.gps ? 'wgs84' : 'gcj02' });
-    host.gwmAddressResult = (request, text) => {
-      if (request === id) setResult({ point, config, text });
+    host.gwmAddressResult = (request, text, error) => {
+      if (request === id) setResult({ point, config, text: error || text });
     };
     host.GwmNative!.resolveLocation(id, mapped.lon, mapped.lat);
     return () => { delete host.gwmAddressResult; };
@@ -42,7 +57,7 @@ export function useVehicleAddress(readings: Readings) {
   const resolved = result && result.point === point && result.config === config ? result.text : undefined;
   const label = direct || (!point ? '暂无定位' : !config.enabled ? '未设置地址' :
     resolved === undefined ? '正在解析地址…' : resolved || '地址解析失败');
-  return { label, homeLabel: homeAddress(label, nearby?.name), nearby, config, reload: () => setConfig(load) };
+  return { label, homeLabel: homeAddress(label, nearby?.name), nearby, config, reload, loading };
 }
 
 export function AddressSettings({ readings, state, back }: {
@@ -53,24 +68,35 @@ export function AddressSettings({ readings, state, back }: {
   const [key, setKey] = useState('');
   const [gps, setGps] = useState(config.gps);
   const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  useEffect(() => { setGps(config.gps); setName(nearby?.name || ''); }, [config, nearby]);
   const places = config.places || [];
   const { point } = readings;
-  function finish(ok?: boolean) {
-    if (!ok) { setMessage('保存失败，请检查本机存储后重试'); return; }
-    state.reload();
-    back();
+  async function finish(action: () => boolean | Promise<boolean>) {
+    if (saving || !host.GwmNative) return;
+    setSaving(true);
+    setMessage('');
+    try {
+      if (await action() !== true) { setMessage('位置设置未保存，请重试'); return; }
+      if (!await state.reload()) { setMessage('已保存，暂时无法重新读取设置'); return; }
+      if (active.current) back();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '位置设置未保存，请重试');
+    } finally { setSaving(false); }
   }
   function savePlace() {
     if (!point || !name.trim()) return;
     const updated = places.filter(p => p !== nearby);
     updated.unshift({ ...point, name: name.trim() });
-    finish(host.GwmNative?.saveLocationSettings('', config.gps, JSON.stringify(updated)));
+    void finish(() => host.GwmNative!.saveLocationSettings('', config.gps, JSON.stringify(updated)));
   }
   function saveKey() {
     if ((!config.enabled || key.trim()) && !/^[A-Za-z0-9]{32}$/.test(key.trim())) {
       setMessage('请填写 32 位高德 Web 服务 Key'); return;
     }
-    finish(host.GwmNative?.saveLocationSettings(key.trim(), gps, JSON.stringify(places)));
+    void finish(() => host.GwmNative!.saveLocationSettings(key.trim(), gps, JSON.stringify(places)));
   }
   useEffect(() => {
     const target = window as Window & { gwmBack?: () => boolean };
@@ -80,18 +106,20 @@ export function AddressSettings({ readings, state, back }: {
   }, [back]);
   return <div className="gwm-app gwm-address">
     <AppBar title="位置显示" leading={<button className="iconbtn" aria-label="返回" onClick={back}><Icon name="back" size={18} /></button>} />
+    {state.loading ? <p role="status">正在读取位置设置…</p> : config.error ?
+      <button className="btn secondary" onClick={() => void state.reload()}>暂时无法读取位置设置，点击重试</button> : <>
     <section className="card">
       <h2>当前位置</h2>
       <p>{readings.address || (config.enabled ? state.label : '可为常停地点设置本机名称')}</p>
       {point && <p>纬度 {point.lat.toFixed(5)}　经度 {point.lon.toFixed(5)}</p>}
       {point && <div className="gwm-place-row">
         <input aria-label="地点名称" value={name} placeholder="例如 家、公司" maxLength={20} onChange={e => setName(e.target.value)} />
-        <button disabled={!name.trim()} onClick={savePlace}>保存</button>
+        <button disabled={saving || !name.trim()} onClick={savePlace}>保存</button>
       </div>}
       <p>{point ? '车辆在此处 80 米内优先显示该名称。' : '读取车辆定位后可以保存地点。'}地点只保存在本机。</p>
       {places.map((place,i) => <div className="gwm-place-row" key={i}>
         <span>{place.name}</span>
-        <button onClick={() => finish(host.GwmNative?.saveLocationSettings('', config.gps, JSON.stringify(places.filter(p => p !== place))))}>删除</button>
+        <button disabled={saving} onClick={() => finish(() => host.GwmNative!.saveLocationSettings('', config.gps, JSON.stringify(places.filter(p => p !== place))))}>删除</button>
       </div>)}
     </section>
     <section className="card">
@@ -102,9 +130,10 @@ export function AddressSettings({ readings, state, back }: {
         <option value="gcj">高德 GCJ-02</option><option value="gps">GPS WGS-84</option>
       </select></label>
       <p>地址偏移时可尝试切换坐标系。</p>
-      <button className="btn accent" onClick={saveKey}>{config.enabled ? '保存设置' : '保存并启用高德'}</button>
-      {config.enabled && <button className="btn secondary" onClick={() => finish(host.GwmNative?.disableAmap())}>关闭并移除 Key</button>}
+      <button className="btn accent" disabled={saving} onClick={saveKey}>{saving ? '正在保存…' : config.enabled ? '保存设置' : '保存并启用高德'}</button>
+      {config.enabled && <button className="btn secondary" disabled={saving} onClick={() => finish(() => host.GwmNative!.disableAmap())}>关闭并移除 Key</button>}
     </section>
-    {(config.error || message) && <p role="alert">{message || '本机位置设置不可用'}</p>}
+    </>}
+    {message && <p role="alert">{message}</p>}
   </div>;
 }
