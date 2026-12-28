@@ -162,7 +162,7 @@ export class GwmKeySession {
       phase, devices: nextDevices, device, error, targetName,
       keyState: ble.key ?? (phase === 'connected' ? 'AUTHENTICATING' : 'WAITING_AUTHORIZATION'),
       keyDetail: ble.keyDetail ?? '',
-      keyAuthenticated: ble.keyAuthenticated === true || ble.key === 'AUTHENTICATED',
+      keyAuthenticated: ble.keyAuthenticated === true && ble.channelReady === true,
       channelReady: ble.channelReady === true,
       mtu: typeof ble.mtu === 'number' ? ble.mtu : 23,
       materialReady: ble.materialReady === true,
@@ -189,6 +189,8 @@ export class GwmKeySession {
       ...next,
       vehicle: UNKNOWN_GWM_VEHICLE,
       keyAuthenticated: connected && (next.keyAuthenticated && next.keyState === 'AUTHENTICATED'),
+      pairCode: connected && !next.keyAuthenticated ? next.pairCode : '',
+      pairCodeAt: connected && !next.keyAuthenticated ? next.pairCodeAt : 0,
       keyState: connected ? next.keyState : 'WAITING_AUTHORIZATION',
       channelReady: connected && next.channelReady,
     };
@@ -269,8 +271,10 @@ export class GwmKeySession {
     this.update({ phase: 'connecting', device, error: null });
     this.log('info', '正在建立 BLE GATT 诊断连接。');
     try {
-      if (this.web) this.web.connect(Number(device.address), vin ?? '');
-      else await nativeKey.connect({ address: device.address });
+      if (this.web) {
+        const webConnect = this.web.connect as (id: number, vin?: string) => void;
+        webConnect(Number(device.address), vin);
+      } else await nativeKey.connect({ address: device.address });
     }
     catch (error) {
       const message = error instanceof Error ? error.message : 'BLE 连接失败';

@@ -101,6 +101,9 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
     });
   };
 
+  const authenticated = () => lastBle.keyAuthenticated === true && lastBle.key === 'AUTHENTICATED'
+    && lastBle.channelReady === true && lastBle.link === 'NOTIFICATIONS_SUBSCRIBED';
+
   const native: Record<string, unknown> = {
     // Synchronous status read from the last native-pushed/refreshed cache.
     cloudStatus: (): string => { refreshSessionCache(); return sessionCache; },
@@ -114,7 +117,7 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
     },
 
     // BLE synchronous helpers backed by cached native snapshot.
-    keyAuthenticated: (): boolean => lastBle.keyAuthenticated === true || lastBle.key === 'AUTHENTICATED',
+    keyAuthenticated: authenticated,
     bleSnapshotJson: (): string => { try { return JSON.stringify(lastBle); } catch { return '{}'; } },
     keyImportMaterial: (authHex: string, sessionHex: string): string => {
       callAsync('keyImportMaterial', [String(authHex ?? ''), String(sessionHex ?? '')]);
@@ -155,7 +158,7 @@ export function createGwmIosNativeBridge(deps: BridgeDeps): { native: Record<str
 
   // Synchronous-looking boolean actions: gate on latest real native keyAuthenticated state.
   native.requestControl = (action: string): boolean => {
-    if (lastBle.keyAuthenticated !== true && lastBle.key !== 'AUTHENTICATED') return false;
+    if (!authenticated()) return false;
     deps.transport.call('requestControl', [String(action ?? '')]).catch(() => { /* reported in native protocol log */ });
     return true;
   };

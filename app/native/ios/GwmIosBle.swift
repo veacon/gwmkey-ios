@@ -10,6 +10,9 @@ final class GwmIosBle: NSObject {
     static let writeUUID = CBUUID(string: "0000fff1")
     static let notifyUUID = CBUUID(string: "0000fff2")
 
+    static let pairServiceUUID = CBUUID(string: "FFE0")
+    static let pairUUID = CBUUID(string: "FFE1")
+
     private let queue = DispatchQueue(label: "com.leapmore.gwm.ble", qos: .userInitiated)
     private var central: CBCentralManager!
 
@@ -60,9 +63,8 @@ final class GwmIosBle: NSObject {
     private var sessionCipher = Data()
     private var lastPairCode = ""
     private var pairCodeAt: Int64 = 0
-    private var rawRxLog: [String] = []
+    private var probeTimeout: DispatchWorkItem?
     private var pairChar: CBCharacteristic?
-    private var rawSeq = 0
 
     /// Last authenticated target so we can auto-reconnect (and survive background/relaunch).
     private var lastTargetName = ""
@@ -193,7 +195,7 @@ final class GwmIosBle: NSObject {
             self.attempts = 0
             self.target = item.peripheral
             self.targetName = item.name.isEmpty ? "GWM 钥匙设备" : item.name
-            self.targetVin = vin.uppercased()
+            self.targetVin = vin.trimmingCharacters(in: .whitespaces).uppercased()
             self.lastTargetName = self.targetName
             self.lastTargetVin = self.targetVin
             self.lastTargetId = id
@@ -201,25 +203,25 @@ final class GwmIosBle: NSObject {
             self.key = "WAITING_AUTHORIZATION"
             self.keyDetail = "正在连接蓝牙钥匙"
             self.updateLink("CONNECTING", item.name)
-            // Path A (CalculateByVin): derive the 6-digit pairing code locally from VIN + the
-            // `06 FF` random in the advertisement, so it is available even when the vehicle does
-            // not echo a plaintext code over ffe1 (Ingeek encrypted link).
-            if self.targetVin.count == 17, let rnd = GwmIosBle.pairingRandom(fromAdvertisement: item.advData),
-               let code = GwmIosBle.pairingCode(vin: self.targetVin, random: rnd) {
-                self.lastPairCode = code
-                self.pairCodeAt = Int64(Date().timeIntervalSince1970 * 1000)
-                self.addLog("info", "已按 VIN 计算 6 位配对码（CalculateByVin）: \(code)")
-            } else if self.targetVin.count != 17 {
-                self.addLog("warn", "未提供 17 位 VIN，无法本地计算配对码，将依赖 ffe1 明文嗅探")
-            }
+            // Compute and surface the 6-digit pairing code once we have VIN + advertisement random.
+            self.updatePairingCode(from: item)
             self.central.connect(item.peripheral, options: nil)
             self.scheduleConnectTimeout()
         }
     }
 
+    private func updatePairingCode(from item: Nearby) {
+        guard targetVin.count == 17, let random = GwmIosBle.pairingRandom(fromAdvertisement: item.advData),
+              let code = GwmIosBle.pairingCode(vin: targetVin, random: random) else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        lastPairCode = code
+        pairCodeAt = nowMs
+        addLog("info", "已根据 VIN 与广播随机数计算 6 位配对码（已隐藏）")
+        emit()
+    }
+
     func disconnect() {
         queue.async {
-            self.target = nil
             self.stopScanOnQueue()
             self.cancelTimers()
             if let p = self.peripheral { self.central.cancelPeripheralConnection(p) }
@@ -297,7 +299,7 @@ final class GwmIosBle: NSObject {
 
     func requestControl(_ action: String) -> Bool {
         return queue.sync {
-            guard self.keyAuthenticated() else { return false }
+            guard self.key == "AUTHENTICATED", self.channelReady else { return false }
             let code = GwmIosBle.actionCode(action)
             guard code > 0 else { return false }
             self.addLog("info", "下发控车指令 \(GwmIosBle.actionTitle(code)) (action=\(code))")
@@ -414,6 +416,11 @@ final class GwmIosBle: NSObject {
     }
 
     private func releasePeripheral() {
+        probeTimeout?.cancel(); probeTimeout = nil
+        subscribeWork?.cancel(); subscribeWork = nil
+        lastPairCode = ""; pairCodeAt = 0; pairChar = nil
+        lastRxData = Data(); lastRxAt = .distantPast; lastAnswer = nil
+        key = "WAITING_AUTHORIZATION"
         peripheral?.delegate = nil
         target = nil
         writeChar = nil; notifyChar = nil
@@ -452,7 +459,7 @@ final class GwmIosBle: NSObject {
             "key": key, "keyDetail": keyDetail, "keyAuthenticated": key == "AUTHENTICATED" && channelReady,
             "channelReady": channelReady, "mtu": mtu, "materialReady": !authCipher.isEmpty,
             "devices": devices, "lastAnswer": lastAnswer ?? NSNull(), "protocolLog": protocolLogs,
-            "pairCode": lastPairCode, "pairCodeAt": NSNumber(value: pairCodeAt), "rawRxLog": rawRxLog,
+            "pairCode": lastPairCode, "pairCodeAt": NSNumber(value: pairCodeAt),
         ]
     }
 
@@ -492,7 +499,7 @@ final class GwmIosBle: NSObject {
         serialCounter = (serialCounter + 1) & 0xffff
         let packets = splitPackets(msgId, serial, body)
         writeQueue.append(contentsOf: packets)
-        addLog("tx", "发送 msgId=\(msgId) serial=\(serial) len=\(body.count) packets=\(packets.count) bodyHex=\(GwmIosBle.hex(body)) wireHex=\(packets.map { GwmIosBle.hex($0) }.joined(separator: " | "))")
+        addLog("tx", "发送 msgId=\(msgId) serial=\(serial) len=\(body.count) packets=\(packets.count)")
         drainOneWrite()
     }
 
@@ -539,10 +546,19 @@ final class GwmIosBle: NSObject {
         keyDetail = "已发送随机数请求 (VerifyRandom, msgId=1)，等待车端应答"
         updateLink("NOTIFICATIONS_SUBSCRIBED", "AUTH_PROBING")
         enqueueMessage(1, Data(bytes))
+        probeTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.channelReady, self.key == "AUTHENTICATING" else { return }
+            self.key = "WAITING_AUTHORIZATION"
+            self.keyDetail = "未收到可识别的握手应答，钥匙未认证。请核对设备和官方钥匙激活状态。"
+            self.updateLink(self.phase, "PROBE_TIMEOUT")
+        }
+        probeTimeout = work
+        queue.asyncAfter(deadline: .now() + 10, execute: work)
     }
 
     private func finishSubscribe() {
-        guard !channelReady, target != nil else { return }
+        guard !channelReady, target != nil, notifyChar?.isNotifying == true else { return }
         subscribeWork?.cancel(); subscribeWork = nil
         channelReady = true
         let maxW = target?.maximumWriteValueLength(for: .withoutResponse) ?? 20
@@ -552,23 +568,19 @@ final class GwmIosBle: NSObject {
         sendVerifyRandom()
     }
 
-    private func detectPairCodeInBytes(_ data: Data, source: String) {
-        // Conservative pairing-code hint: ONLY on pairing characteristic ffe1 or standalone 6-digit ASCII payload.
-        // Never match digits embedded inside a VIN (e.g. GWM5A50RH060345 contains 060345).
+    private func detectPairCodeInBytes(_ data: Data, source: String) -> Bool {
+        // A standalone text value can only be a candidate, never proof of authentication.
         let text = String(data: data, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        var candidate: String? = nil
-        if source == "ffe1", text.count == 6, text.allSatisfy({ $0.isNumber }), text != "000000" {
-            candidate = text
-        } else if text.count == 6, text.allSatisfy({ $0.isNumber }), text != "000000" {
-            candidate = text
-        }
-        guard let code = candidate else { return }
+        guard source == "ffe1" || (source == "fff2" && rxBuffer.isEmpty && !rxAssembling),
+              text.utf8.count == 6, text.utf8.allSatisfy({ (48...57).contains($0) }) else { return false }
+        let code = text
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if code == lastPairCode && nowMs - pairCodeAt < 20_000 { return }
+        if code == lastPairCode && nowMs - pairCodeAt < 20_000 { return true }
         lastPairCode = code
         pairCodeAt = nowMs
-        addLog("info", "配对通道 \(source) 收到 6 位候选码: \(code)")
+        addLog("info", "配对通道 \(source) 收到 6 位候选码（已隐藏）")
         emit()
+        return true
     }
 
     private func propertiesDesc(_ ch: CBCharacteristic) -> String {
@@ -582,17 +594,9 @@ final class GwmIosBle: NSObject {
     }
 
     private func receiveBytes(_ data: Data, source: String = "fff2") {
-        detectPairCodeInBytes(data, source: source)
-        rawSeq += 1
-        let hexStr = GwmIosBle.hex(data)
-        rawRxLog.append("#\(rawSeq) [\(source)] \(hexStr) (len=\(data.count))")
-        if rawRxLog.count > 80 { rawRxLog.removeFirst(rawRxLog.count - 80) }
-        addLog("rx", "原始接收 [\(source)] len=\(data.count) hex=\(hexStr)")
-        if source != "fff2" {
-            addLog("rx", "特征 \(source) 数据 len=\(data.count) hex=\(GwmIosBle.hex(data))")
-            emit()
-            return
-        }
+        if detectPairCodeInBytes(data, source: source) { return }
+        addLog("rx", "接收 [\(source)] len=\(data.count)")
+        guard source == "fff2" else { emit(); return }
         if data == lastRxData && Date().timeIntervalSince(lastRxAt) < 0.12 { return }
         lastRxData = data; lastRxAt = Date()
         rxBuffer.append(data)
@@ -624,8 +628,13 @@ final class GwmIosBle: NSObject {
                 }
                 rxSegments.removeAll(); rxAssembling = false; rxMsgId = -1
             default:
-                addLog("error", "帧头解析疑似错位（byte3=0x\(String(format: "%02x", unicode))，bodyLen=\(bodyLen)），已保留原始 hex，尝试重新对齐下一帧头")
-                // Do not trust the bogus bodyLen; search forward for a plausible header (0x90 or known msgId, valid unicode, sane len)
+                addLog("error", "无法识别应答帧头，收到 \(data.count) 字节")
+                if key == "AUTHENTICATING" && probeTimeout != nil {
+                    probeTimeout?.cancel(); probeTimeout = nil
+                    key = "WAITING_AUTHORIZATION"
+                    keyDetail = "蓝牙已连接，收到 \(data.count) 字节，但无法识别握手应答。钥匙未认证。"
+                    emit()
+                }
                 let all = [UInt8](rxBuffer)
                 var resyncAt = -1
                 for idx in 1..<(all.count >= 6 ? all.count - 5 : 1) {
@@ -650,7 +659,7 @@ final class GwmIosBle: NSObject {
 
     private func deliverComplete(_ msgId: Int, _ body: Data) {
         if msgId != 0x90 {
-            addLog("rx", "收到消息 msgId=\(msgId) len=\(body.count) hex=\(GwmIosBle.hex(body))")
+            addLog("rx", "收到消息 msgId=\(msgId) len=\(body.count)")
             emit()
             return
         }
@@ -692,6 +701,7 @@ final class GwmIosBle: NSObject {
 
     private func onKeyAnswer(answerId: Int, ok: Bool, text: String) {
         if answerId == 1 {
+            probeTimeout?.cancel(); probeTimeout = nil
             if ok {
                 if !authCipher.isEmpty {
                     keyDetail = "随机数应答成功，正在发送 AUTH 认证密文 (BleAuth, msgId=2)"
@@ -745,6 +755,42 @@ final class GwmIosBle: NSObject {
 
     static func hex(_ data: Data) -> String {
         return data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Compute the 6-digit pairing code from the VIN and the 4-byte random carried in the
+    /// vehicle BLE advertisement (marker `06 FF`). Mirrors the Ingeek SDK "CalculateByVin"
+    /// path (com.ingeek.key.internal.components.c.i.d.O00000o / O00000o0):
+    ///   df = first 4 bytes of MD5(MD5(VIN).digest).digest   (derivation factor)
+    ///   code = ((df[1]<<16) | (df[2]<<8) | df[3]) ^ random24  mod 1_000_000
+    ///   if code < 100_000 { code += 100_000 }               (pad to a 6-digit number)
+    static func pairingCode(vin: String, random: Data) -> String? {
+        guard random.count >= 4, vin.count == 17 else { return nil }
+        let vinUpper = vin.uppercased()
+        // df = MD5(MD5(VIN).digest).digest (first 4 bytes), matching the Ingeek "CalculateByVin"
+        // chain: md5(vin) -> digest bytes -> md5(those bytes) -> digest bytes -> first 4 bytes.
+        guard let d1 = unhex(GwmCrypto.md5Hex(vinUpper)),
+              let d2 = unhex(GwmCrypto.md5Hex(d1)), d2.count >= 4 else { return nil }
+        let df = [UInt8](d2.prefix(4))
+        let rnd = [UInt8](random.prefix(4))
+        // Skip byte 0, combine bytes 1..3 as a 24-bit big-endian value.
+        let df24 = (Int(df[1]) << 16) | (Int(df[2]) << 8) | Int(df[3])
+        let rnd24 = (Int(rnd[1]) << 16) | (Int(rnd[2]) << 8) | Int(rnd[3])
+        var code = (df24 ^ rnd24) % 1_000_000
+        if code < 100_000 { code += 100_000 }
+        return String(format: "%06d", code)
+    }
+
+    /// Extract the 4-byte pairing random from raw advertisement bytes. The SDK searches for the
+    /// marker `06 ff` and takes the next 4 bytes (big-endian).
+    static func pairingRandom(fromAdvertisement bytes: Data) -> Data? {
+        let b = [UInt8](bytes)
+        guard b.count >= 6 else { return nil }
+        for i in 0...(b.count - 6) {
+            if b[i] == 0x06 && b[i + 1] == 0xff {
+                return Data(b[(i + 2)..<(i + 6)])
+            }
+        }
+        return nil
     }
 
     static func unhex(_ text: String) -> Data? {
@@ -849,6 +895,7 @@ extension GwmIosBle: CBCentralManagerDelegate {
             scanRequestedWhenReady = false
             beginScanOnQueue()
         } else if central.state != .poweredOn {
+            cancelTimers(); releasePeripheral()
             updateLink(blockedLink(), "蓝牙状态不可用")
         } else {
             emit()
@@ -896,17 +943,18 @@ extension GwmIosBle: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === target else { central.cancelPeripheralConnection(peripheral); return }
         connectWork?.cancel(); connectWork = nil
-        target = peripheral
         peripheral.delegate = self
         servicesRequested = true
         keyDetail = "GATT 已连接，正在发现 fff0 服务"
         updateLink("GATT_CONNECTED", "")
-        peripheral.discoverServices([GwmIosBle.serviceUUID])
+        peripheral.discoverServices([GwmIosBle.serviceUUID, GwmIosBle.pairServiceUUID])
         scheduleConnectTimeout()
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === target else { return }
         let e = error as NSError?
         addLog("error", "GATT 连接失败 (\(e?.domain ?? "") code=\(e?.code ?? 0)): \(e?.localizedDescription ?? "")")
         releasePeripheral()
@@ -920,17 +968,12 @@ extension GwmIosBle: CBCentralManagerDelegate {
         let e = error as NSError?
         releasePeripheral()
         key = "WAITING_AUTHORIZATION"
-        if wasUser {
-            keyDetail = "已主动断开蓝牙钥匙连接"
-            updateLink("DISCONNECTED", "")
-            return
-        }
         if let e = e {
             addLog("error", "GATT 对端断开 (domain=\(e.domain) code=\(e.code)): \(e.localizedDescription)")
-            keyDetail = "蓝牙连接被车端断开（多为配对未完成或超时）：" + e.localizedDescription + "。完成系统蓝牙配对后再连接。"
+            keyDetail = "蓝牙已断开 · " + e.localizedDescription
         } else {
-            addLog("error", "GATT 对端断开（无 NSError，通常是车端主动关闭连接或未完成加密配对）")
-            keyDetail = "车端主动断开蓝牙连接：若弹出系统配对框请尽快输入配对码完成配对"
+            addLog("error", "GATT 已断开，未返回原因")
+            keyDetail = "蓝牙已断开，未返回原因"
         }
         updateLink("LINK_LOST", "encryption_or_pairing")
         // Auto-reconnect so backgrounding or a transient drop never leaves the key disconnected.
@@ -946,7 +989,7 @@ extension GwmIosBle: CBCentralManagerDelegate {
 
 extension GwmIosBle: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard target != nil else { return }
+        guard peripheral === target else { return }
         guard error == nil, let services = peripheral.services, !services.isEmpty else {
             keyDetail = "未找到蓝牙钥匙服务 fff0"
             addLog("error", keyDetail + " err=" + (error?.localizedDescription ?? ""))
@@ -954,22 +997,29 @@ extension GwmIosBle: CBPeripheralDelegate {
             return
         }
         addLog("info", "GATT 服务列表: " + services.map { $0.uuid.uuidString }.joined(separator: ", "))
-        let pairSvcUUID = CBUUID(string: "ffe0")
-        for svc in services where svc.uuid == GwmIosBle.serviceUUID || svc.uuid == pairSvcUUID {
+        if !services.contains(where: { $0.uuid == GwmIosBle.pairServiceUUID }) {
+            addLog("info", "本次未发现可选配对服务 FFE0")
+        }
+        for svc in services where svc.uuid == GwmIosBle.serviceUUID || svc.uuid == GwmIosBle.pairServiceUUID {
             peripheral.discoverCharacteristics(nil, for: svc)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
+        guard peripheral === target else { return }
+        guard error == nil, let chars = service.characteristics else {
+            addLog("error", "读取服务特征失败 " + service.uuid.uuidString)
+            emit()
+            return
+        }
         addLog("info", "服务 \(service.uuid.uuidString) 特征: " + chars.map { "\($0.uuid.uuidString)(\(propertiesDesc($0)))" }.joined(separator: ", "))
-        if service.uuid.uuidString.uppercased().hasPrefix("FFE0") {
-            let pc = chars.first(where: { $0.uuid.uuidString.uppercased().hasPrefix("FFE1") })
+        if service.uuid == GwmIosBle.pairServiceUUID {
+            let pc = chars.first(where: { $0.uuid == GwmIosBle.pairUUID })
             pairChar = pc
             if let pc = pc {
                 if pc.properties.contains(.notify) || pc.properties.contains(.indicate) {
                     peripheral.setNotifyValue(true, for: pc)
-                    addLog("info", "已订阅配对状态特征 ffe1 通知")
+                    addLog("info", "已请求订阅可选特征 FFE1")
                 }
                 if pc.properties.contains(.read) {
                     peripheral.readValue(for: pc)
@@ -988,28 +1038,46 @@ extension GwmIosBle: CBPeripheralDelegate {
         subscribeRequested = true
         keyDetail = "正在订阅 fff2 通知"
         peripheral.setNotifyValue(true, for: nc)
-        let work = DispatchWorkItem { [weak self] in self?.finishSubscribe() }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.channelReady else { return }
+            if self.notifyChar?.isNotifying == true { self.finishSubscribe(); return }
+            self.keyDetail = "未确认 FFF2 订阅，尚未建立钥匙通道"
+            self.emit()
+        }
         subscribeWork = work
         queue.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        if error != nil {
-            addLog("error", "通知订阅失败: " + (error?.localizedDescription ?? ""))
-        }
-        if characteristic.uuid == GwmIosBle.notifyUUID && characteristic.isNotifying {
-            finishSubscribe()
+        guard peripheral === target else { return }
+        let active = error == nil && characteristic.isNotifying
+        if characteristic.uuid == GwmIosBle.pairUUID {
+            addLog(active ? "info" : "error", active ? "FFE1 已订阅" : "FFE1 订阅未成功")
+            emit()
+        } else if characteristic === notifyChar {
+            if active { finishSubscribe(); return }
+            subscribeWork?.cancel(); probeTimeout?.cancel()
+            channelReady = false
+            key = "WAITING_AUTHORIZATION"
+            keyDetail = "FFF2 通知未开启，钥匙通道不可用"
+            addLog("error", keyDetail)
+            updateLink("GATT_CONNECTED", "SUBSCRIBE_FAILED")
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === target, characteristic === writeChar else { return }
         writeInFlight = false
         if let e = error as NSError? {
+            probeTimeout?.cancel(); probeTimeout = nil
+            if key == "AUTHENTICATING" { key = "AUTH_FAILED" }
             addLog("error", "BLE 写入失败: \(e.localizedDescription) (domain=\(e.domain) code=\(e.code))")
             let desc = e.localizedDescription
             if desc.localizedCaseInsensitiveContains("encryption") || desc.localizedCaseInsensitiveContains("encrypt") || e.code == 5 || e.code == 15 {
                 key = "WAITING_AUTHORIZATION"
-                keyDetail = "车端要求已配对的蓝牙加密链路（Encryption insufficient）：请在 iOS 系统「蓝牙配对请求」弹窗中输入本机当前配对码完成配对后重连"
+                keyDetail = lastPairCode.isEmpty
+                    ? "车端要求蓝牙加密链路（Encryption insufficient）：请先完成系统配对（首次连接时 iOS 会弹出「蓝牙配对请求」，输入 6 位配对码）后重连"
+                    : "车端要求蓝牙加密链路：请在 iOS 系统「蓝牙配对请求」弹窗中输入配对码 \(lastPairCode) 完成配对后重连"
             } else {
                 keyDetail = "蓝牙写入失败：" + desc
             }
@@ -1023,8 +1091,10 @@ extension GwmIosBle: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === target else { return }
         if let e = error {
             addLog("error", "读取特征 \(characteristic.uuid.uuidString) 失败: \(e.localizedDescription)")
+            emit()
             return
         }
         guard let value = characteristic.value else { return }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import crypto from 'node:crypto';
 import {
   GWM_ANSWER_CODES, GWM_FRAME, GWM_GATT, GwmFrameReader, actionTitle, decodeFrame, describeAnswer,
   encodeFrame, fromHex, joinFrames, parseAnswer, splitFrame, toHex,
@@ -97,4 +98,22 @@ test('hex helpers round trip and GATT constants match the Ingeek SDK', () => {
   assert.equal(GWM_GATT.service, '0000fff0-0000-1000-8000-00805f9b34fb');
   assert.equal(GWM_GATT.write, '0000fff1-0000-1000-8000-00805f9b34fb');
   assert.equal(GWM_GATT.notify, '0000fff2-0000-1000-8000-00805f9b34fb');
+});
+
+test('pairing code matches the Ingeek CalculateByVin vector (MD5 path)', () => {
+  // df = MD5(MD5(VIN).digest).digest, take bytes 1..3 as 24-bit, XOR with random24, mod 1e6, pad.
+  const vin = 'LGWEF5A50RH060345';
+  const random = fromHex('12345678'); // 4-byte advertisement random
+  // Node crypto mirrors the Swift GwmIosBle.pairingCode implementation.
+  const md5 = (b: Uint8Array) => crypto.createHash('md5').update(b).digest();
+  const enc = new TextEncoder();
+  const d1 = md5(enc.encode(vin));
+  const d2 = md5(d1);
+  const df = d2.slice(0, 4);
+  const rnd = random.slice(0, 4);
+  const df24 = (df[1] << 16) | (df[2] << 8) | df[3];
+  const rnd24 = (rnd[1] << 16) | (rnd[2] << 8) | rnd[3];
+  let code = (df24 ^ rnd24) % 1_000_000;
+  if (code < 100_000) code += 100_000;
+  assert.equal(String(code).padStart(6, '0'), '824928');
 });

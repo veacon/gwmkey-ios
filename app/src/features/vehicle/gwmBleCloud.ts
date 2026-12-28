@@ -43,10 +43,11 @@ export type BleOverview = {
   hasSecurityToken: boolean;
   config: BleCloudConfig | null;
   configError?: string;
+  configErrorCode?: string;
   keys: BleCloudKey[];
   keysError?: string;
+  keysErrorCode?: string;
   keysHint?: string;
-  keyCandidates?: Array<{ keyId: string; keyTail?: string; label: string }>;
   isOwner?: boolean;
   suggestedKeyId: string;
   incomingShares: BleShareItem[];
@@ -181,6 +182,16 @@ function parseShares(raw: unknown): BleShareItem[] {
   return out;
 }
 
+function overviewError(message: string): string {
+  if (/\b551110\b/.test(message)) return '数字钥匙服务暂时异常，已保留其他结果，可点下方「仅重试钥匙编号查询」。';
+  if (/\b551222\b/.test(message)) return '该车辆暂未查到蓝牙钥匙配置，请先在官方 App 确认蓝牙钥匙已激活。';
+  if (/\b551107\b/.test(message)) return '当前账号不是车主，无权限查看本车数字钥匙列表。';
+  if (/\b607005\b/.test(message)) return '被分享账号查询蓝牙配置签名受限，已自动重试；不影响下发。';
+  if (/\b309013\b/.test(message)) return '收到的分享记录暂不可用，不代表没有分享。';
+  if (/\b309004\b/.test(message)) return '非车主账号无操作权限。';
+  return message;
+}
+
 export function normalizeOverview(raw: unknown): BleOverview {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const keys: BleCloudKey[] = [];
@@ -188,28 +199,38 @@ export function normalizeOverview(raw: unknown): BleOverview {
     for (const k of r.keys) {
       if (!k || typeof k !== 'object') continue;
       const item = { ...(k as Record<string, unknown>) } as BleCloudKey;
-      item.keyId = strOf(item.keyId);
+      item.keyId = strOf(item.keyId).trim();
+      if (!item.keyId || keys.some(k => k.keyId === item.keyId)) continue;
       item.keyTail = strOf(item.keyTail) || (item.keyId ? item.keyId.slice(-4) : '');
       keys.push(item);
     }
   }
+  const keysErrorRaw = strOf(r.keysError);
+  const configErrorRaw = strOf(r.configError);
   return {
     vin: strOf(r.vin),
     hasSecurityToken: r.hasSecurityToken === true,
     config: parseConfig(r.config),
-    ...(r.configError ? { configError: strOf(r.configError) } : {}),
+    ...(configErrorRaw ? { configError: overviewError(configErrorRaw) } : {}),
+    ...(configErrorRaw ? { configErrorCode: errorCode(configErrorRaw) } : {}),
     keys,
-    ...(r.keysError ? { keysError: strOf(r.keysError) } : {}),
+    ...(keysErrorRaw ? { keysError: overviewError(keysErrorRaw) } : {}),
+    ...(keysErrorRaw ? { keysErrorCode: errorCode(keysErrorRaw) } : {}),
     ...(r.keysHint ? { keysHint: strOf(r.keysHint) } : {}),
-    ...(Array.isArray(r.keyCandidates) ? { keyCandidates: (r.keyCandidates as Record<string, unknown>[]).filter(k => typeof k.keyId === 'string' && k.keyId.length > 0).map(k => ({ keyId: String(k.keyId), keyTail: typeof k.keyTail === 'string' ? k.keyTail : '', label: typeof k.label === 'string' ? k.label : '钥匙' })) } : {}),
     ...(typeof r.isOwner === 'boolean' ? { isOwner: r.isOwner } : {}),
-    suggestedKeyId: strOf(r.suggestedKeyId),
+    suggestedKeyId: keys.find(k => k.keyId === r.suggestedKeyId)?.keyId ?? '',
     incomingShares: parseShares(r.incomingShares),
     ...(r.incomingError ? { incomingError: strOf(r.incomingError) } : {}),
     outgoingShares: parseShares(r.outgoingShares),
     ...(r.outgoingError ? { outgoingError: strOf(r.outgoingError) } : {}),
     fetchedAt: numOrNull(r.fetchedAt) ?? Date.now(),
   };
+}
+
+/** Extract a leading numeric server code like 551110 / 551222 / 607005 from an error string. */
+function errorCode(message: string): string {
+  const m = /\b(\d{6})\b/.exec(message);
+  return m ? m[1] : '';
 }
 
 export function normalizeProvision(raw: unknown): BleProvisionResult {
@@ -233,6 +254,7 @@ export function normalizeProvision(raw: unknown): BleProvisionResult {
 }
 
 const ACTION_NAMES: Record<string, string> = {
+  digitalKeyList: '刷新钥匙编号',
   bleKeyOverview: '读取蓝牙配置',
   bleKeyProvision: '一键下发蓝牙配置',
   bleKeyBind: '下发钥匙编号',
@@ -346,6 +368,26 @@ export class GwmBleCloudController {
       const overview = normalizeOverview(raw);
       this.patch({ overview, hasSecurityToken: overview.hasSecurityToken });
       return overview;
+    });
+  }
+
+  retryKeyList(vin: string): Promise<void> {
+    const v = vin.trim().toUpperCase();
+    return this.enqueue(ACTION_NAMES.digitalKeyList, async () => {
+      const current = this.state.overview;
+      if (!validVin(v) || current?.vin !== v) throw new Error('车辆已切换，请刷新配置');
+      try {
+        const raw = await this.invoke('digitalKeyList', 'cloudDigitalKeyList', [v]) as { items?: unknown };
+        if (current !== this.state.overview) return;
+        if (!Array.isArray(raw?.items)) throw new Error('未收到有效的数字钥匙列表');
+        const { keys } = normalizeOverview({ keys: raw.items });
+        this.patch({ overview: { ...current, keys, keysError: undefined, keysErrorCode: undefined, suggestedKeyId: '' } });
+      } catch (error) {
+        if (current !== this.state.overview) return;
+        const message = overviewError(error instanceof Error ? error.message : '钥匙列表暂时不可用');
+        this.patch({ overview: { ...current, keysError: message, keysErrorCode: errorCode(error instanceof Error ? error.message : '') } });
+        throw new Error(message);
+      }
     });
   }
 

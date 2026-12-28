@@ -235,36 +235,16 @@ final class GwmCloudGateway {
 
     // ------------------------------------------------------------ HTTP transport
 
-    private func redactedForLog(_ input: String, maxLen: Int = 1500) -> String {
-        var s = input
-        if let regex = try? NSRegularExpression(pattern: "\"((?:gToken|gRefreshToken|accessToken|btAccessToken|btRefreshToken|ssoToken|ptToken|tokenId|securityToken|Authorization|password|refreshToken|token)\"\\s*:\\s*\")[^\"]*(\")", options: [.caseInsensitive]) {
-            let range = NSRange(s.startIndex..., in: s)
-            s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "\"$1***$2\"")
-        }
-        if let phoneRegex = try? NSRegularExpression(pattern: "(?<!\\d)1\\d{10}(?!\\d)") {
-            let range = NSRange(s.startIndex..., in: s)
-            s = phoneRegex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "1**********")
-        }
-        if s.count > maxLen { s = String(s.prefix(maxLen)) + "…(截断)" }
-        return s
-    }
-
-    private func urlSummaryForLog(_ urlStr: String) -> String {
-        guard let comps = URLComponents(string: urlStr) else { return urlStr }
-        var hostPath = (comps.host ?? "") + comps.percentEncodedPath
-        if let items = comps.queryItems, !items.isEmpty {
-            let keys = items.map { item -> String in
-                if item.name == "p" || item.name.lowercased().contains("token") { return item.name + "=<已省略>" }
-                return item.name + "=" + String((item.value ?? "").prefix(24))
-            }
-            hostPath += "?" + keys.joined(separator: "&")
-        }
-        return hostPath
+    // Diagnostic exports include only the host, HTTP status and numeric business code.
+    private func diagnosticCode(_ text: String) -> String {
+        guard let body = parseJsonLoose(text) as? [String: Any],
+              let code = optStr(body, "code"), code.count <= 10, code.allSatisfy({ $0.isNumber }) else { return "-" }
+        return code
     }
 
     private func httpRequest(_ method: String, _ urlStr: String, _ headers: [String: String], _ bodyText: String?) -> (Int, String) {
-        let urlLabel = urlSummaryForLog(urlStr)
-        onLog?("HTTP → \(method) \(urlLabel) body=\(bodyText != nil ? redactedForLog(bodyText!, maxLen: 400) : "none")")
+        let urlLabel = URLComponents(string: urlStr)?.host ?? "-"
+        onLog?("HTTP → \(method) \(urlLabel)")
         let finalUrl = isHttpUrlGwm(urlStr) ? (maskOutboundPackage(urlStr) ?? urlStr) : urlStr
         guard let url = URL(string: finalUrl) else { return (0, "URL 无效") }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
@@ -294,10 +274,10 @@ final class GwmCloudGateway {
         session.invalidateAndCancel()
         if status == 0 {
             let msg = netErr.isEmpty ? "网络请求超时或无响应" : netErr
-            onLog?("HTTP ✘ \(method) \(urlLabel) status=0 error=\(msg)")
+            onLog?("HTTP ✘ \(method) \(urlLabel) status=0")
             return (0, msg)
         }
-        onLog?("HTTP ← status=\(status) \(method) \(urlLabel) body=\(redactedForLog(text))")
+        onLog?("HTTP ← status=\(status) \(method) \(urlLabel) code=\(diagnosticCode(text))")
         return (status, text)
     }
 
@@ -967,28 +947,7 @@ final class GwmCloudGateway {
         lock.unlock()
         let qVin = "vin=" + GwmCrypto.urlEncode(v)
         let qUid = "userId=" + GwmCrypto.urlEncode(uid)
-        var data: Any? = nil
-        var lastErr = ""
-        let attempts: [(String, String?, String?)] = [
-            (btBleKeyPath + "?" + qVin + "&" + qUid, nil, nil),
-            (btBleKeyPath + "?" + qVin, nil, nil),
-            (btBleKeyPath + "?" + qUid + "&" + qVin, "app-android", "2.2.3"),
-            (btBleKeyPath + "?" + qVin, "app-android", "2.2.3"),
-        ]
-        for (path, sysO, verO) in attempts {
-            do {
-                data = try gatewayRequest("GET", path, nil, v, nil, sysO, verO)
-                lastErr = ""
-                break
-            } catch {
-                lastErr = error.localizedDescription
-                onLog?("蓝牙配置读取重试 [" + (sysO ?? "ios") + "] -> " + lastErr)
-                if !(lastErr.contains("607005") || lastErr.contains("signature")) { break }
-            }
-        }
-        guard let finalData = data else {
-            throw GwmCloudException("remote", "蓝牙钥匙配置读取失败：" + lastErr)
-        }
+        let finalData = try gatewayRequest("GET", btBleKeyPath + "?" + qVin + "&" + qUid, nil, v)
         let body = finalData as? [String: Any] ?? [:]
         return [
             "vin": v, "userId": uid,
@@ -997,7 +956,6 @@ final class GwmCloudGateway {
             "keylessPermission": optNum(body, "hasKeylessAccessPermission"),
             "startTime": optNum(body, "startTime"),
             "endTime": optNum(body, "endTime"),
-            "raw": data,
             "fetchedAt": NSNumber(value: Int64(Date().timeIntervalSince1970 * 1000)),
         ]
     }
@@ -1134,12 +1092,7 @@ final class GwmCloudGateway {
         do { out["config"] = try bleKeyConfig(v) }
         catch {
             out["config"] = NSNull()
-            let msg = error.localizedDescription
-            if msg.contains("607005") {
-                out["configError"] = "官方 bluetooth/key 为非车主分享状态查询接口，车主账号返回 607005 不影响下方钥匙编号下发与分享操作（" + msg + "）"
-            } else {
-                out["configError"] = msg
-            }
+            out["configError"] = error.localizedDescription
         }
 
         var keys: [Any] = []
@@ -1170,35 +1123,9 @@ final class GwmCloudGateway {
                 out["outgoingError"] = msg
             }
         }
-        var keyCandidates: [[String: Any]] = []
-        if let outgoing = out["outgoingShares"] as? [[String: Any]] {
-            for item in outgoing {
-                let kid = (item["keyId"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-                if !kid.isEmpty {
-                    let mobile = item["mobileMasked"] as? String ?? item["mobileNo"] as? String ?? item["sharerName"] as? String ?? item["comment"] as? String ?? "被分享人"
-                    keyCandidates.append([
-                        "keyId": kid,
-                        "keyTail": keyTail(kid),
-                        "label": "\(mobile)（分享钥匙）",
-                    ])
-                }
-            }
-        }
-        if !keyCandidates.isEmpty {
-            out["keyCandidates"] = keyCandidates
-            if suggested.isEmpty, let first = keyCandidates.first?["keyId"] as? String {
-                out["suggestedKeyId"] = first
-            }
-            if (out["keysHint"] as? String) == nil {
-                out["keysHint"] = "已从「我分享的权限」中提取到 \(keyCandidates.count) 个钥匙 keyId，可直接在下方下拉选择并同步到云端。"
-            }
-        }
-        if (out["isOwner"] as? Bool) == false {
-            let ke = out["keysError"] as? String ?? ""
-            if ke.contains("551107") || ke.contains("无权") || ke.isEmpty {
-                out["keysHint"] = "当前账号是该车的被分享人（非车主），官方数字钥匙列表仅车主可查（551107 属正常权限限制）。被分享人的 keyId 是手机本机激活蓝牙钥匙后本地生成的编号，可在下方手动填写 keyId 后同步到云端。"
-                if ke.isEmpty { out["keysError"] = "非车主账号未开放数字钥匙列表" }
-            }
+        // Outgoing shares belong to recipients. Never use their key IDs to provision this phone.
+        if (out["isOwner"] as? Bool) == false && keys.isEmpty {
+            out["keysHint"] = "请在官方 App 核实当前账号的分享权限和本机钥匙激活状态。"
         }
         return out
     }

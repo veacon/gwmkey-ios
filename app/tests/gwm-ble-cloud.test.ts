@@ -8,6 +8,34 @@ import { onGwmCloudEvent } from '../src/features/account/gwmAccount.ts';
 
 const VIN = 'LGWEF4A59MF123456';
 
+test('551110/551222 keep shares separate and do not suggest another device’s key', () => {
+  const ov = normalizeOverview({
+    vin: VIN, configError: 'API 返回错误码 551222 未查询到相关数据',
+    keysError: 'API 返回错误码 551110 服务异常，请稍后重试',
+    keys: [{ keyId: '' }], keyCandidates: [{ keyId: 'recipient' }], suggestedKeyId: 'recipient',
+    outgoingShares: [{ keyId: 'recipient', keyTail: '1234' }], incomingError: '309013',
+  });
+  assert.equal(ov.config, null);
+  assert.match(ov.configError!, /蓝牙钥匙配置/);
+  assert.equal(ov.configErrorCode, '551222');
+  assert.match(ov.keysError!, /数字钥匙服务暂时异常/);
+  assert.equal(ov.keysErrorCode, '551110');
+  assert.equal(ov.incomingError, '309013');
+  assert.equal(ov.outgoingShares[0].keyTail, '1234');
+  assert.equal(ov.keys.length, 0);
+  assert.equal(ov.suggestedKeyId, '');
+  assert.ok(!JSON.stringify(ov).includes('recipient'));
+});
+
+test('valid key list stays usable independently of configuration status', () => {
+  const ov = normalizeOverview({ vin: VIN, configError: '551222', keys: [
+    { keyId: 'local-1234' }, { keyId: 'local-1234' },
+  ], suggestedKeyId: 'local-1234' });
+  assert.equal(ov.keys.length, 1);
+  assert.equal(ov.suggestedKeyId, 'local-1234');
+  assert.equal(ov.keysError, undefined);
+});
+
 test('official switch semantics: 0=enabled, 1=disabled, other=unknown', () => {
   assert.equal(flagText(0), '开启');
   assert.equal(flagText(1), '关闭');
@@ -72,6 +100,28 @@ function fakeTransport(script: Record<string, { action: string; data?: unknown; 
     },
   };
 }
+
+test('retry reads only the key list and preserves the unrelated configuration error and shares', async () => {
+  const { calls, transport } = fakeTransport({
+    cloudBleKeyOverview: { action: 'bleKeyOverview', data: {
+      vin: VIN, keysError: '551110', configError: '551222', outgoingShares: [{ keyTail: '4321' }],
+    } },
+    cloudDigitalKeyList: { action: 'digitalKeyList', data: { items: [{ keyId: 'local-1234' }] } },
+  });
+  const controller = new GwmBleCloudController(transport);
+  await controller.refreshOverview(VIN);
+  await controller.retryKeyList(VIN);
+  const ov = controller.getSnapshot().overview!;
+  assert.equal(ov.keysError, undefined);
+  assert.equal(ov.keysErrorCode, undefined);
+  assert.match(ov.configError!, /蓝牙钥匙配置/);
+  assert.equal(ov.configErrorCode, '551222');
+  assert.equal(ov.keys[0].keyTail, '1234');
+  assert.equal(ov.outgoingShares[0].keyTail, '4321');
+  controller.onLoggedOut();
+  await assert.rejects(controller.retryKeyList(VIN), /刷新配置/);
+  assert.deepEqual(calls.map(c => c.method), ['cloudBleKeyOverview', 'cloudDigitalKeyList']);
+});
 
 test('controller serializes cloud calls and matches actions strictly', async () => {
   const { transport, calls } = fakeTransport({

@@ -32,6 +32,57 @@ function setup(options?: { failCloud?: boolean }) {
 
 const tick = () => new Promise(r => setTimeout(r, 10));
 
+test('iOS location waits for native storage, surfaces rejection and routes lookup IDs', async () => {
+  const callbacks: unknown[][] = [];
+  const win = { gwmAddressResult: (...args: unknown[]) => callbacks.push(args) };
+  const mockKey = 'a'.repeat(32);
+  const calls: [string, unknown[]][] = [];
+  const { native } = createGwmIosNativeBridge({
+    getWindow: () => win as never,
+    transport: {
+      addBleListener() {}, addCloudListener() {},
+      async call(method, args = []) {
+        calls.push([method, args]);
+        if (method === 'locationSettingsJson') return '{"enabled":true,"gps":false,"places":[]}';
+        if (method === 'saveLocationSettings') {
+          if (!args[0]) throw new Error('钥匙串不可用');
+          return true;
+        }
+        if (method === 'resolveLocation') {
+          if (args[0] === 0) throw new Error('高德查询失败');
+          return '测试街道';
+        }
+        return method === 'disableAmap';
+      },
+    },
+  });
+  const n = native as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  assert.equal(await n.saveLocationSettings(mockKey, false, '[]'), true);
+  assert.deepEqual(calls.at(-1), ['saveLocationSettings', [mockKey, false, '[]']]);
+  await assert.rejects(n.saveLocationSettings('', true, '[]'), /钥匙串不可用/);
+  assert.deepEqual(JSON.parse(String(await n.locationSettingsJson())), { enabled: true, gps: false, places: [] });
+  n.resolveLocation(12, 120.12, 30.5);
+  assert.deepEqual(calls.at(-1), ['resolveLocation', [120.12, 30.5]]);
+  n.resolveLocation(13, 0, 0);
+  await tick();
+  assert.deepEqual(callbacks, [[12, '测试街道'], [13, '', '高德查询失败']]);
+  assert.equal(await n.disableAmap(), true);
+});
+
+test('stale key state, a PIN or a disconnected link cannot enable control', () => {
+  const env = setup();
+  for (const snapshot of [
+    { key: 'AUTHENTICATED', keyAuthenticated: false, channelReady: true, link: 'NOTIFICATIONS_SUBSCRIBED' },
+    { key: 'AUTHENTICATED', keyAuthenticated: true, channelReady: true, link: 'DISCONNECTED' },
+    { key: 'WAITING_AUTHORIZATION', pairCode: '012345', channelReady: true, link: 'NOTIFICATIONS_SUBSCRIBED' },
+  ]) {
+    env.emitBle(snapshot);
+    assert.equal((env.bridge.native.keyAuthenticated as () => boolean)(), false);
+    assert.equal((env.bridge.native.requestControl as (v: string) => boolean)('unlock'), false);
+  }
+  assert.ok(!env.calls.some(c => c.method === 'requestControl'));
+});
+
 test('iOS bridge installs cloudStatus/session cache and reflects iOS spoofing params', async () => {
   const env = setup();
   await tick();

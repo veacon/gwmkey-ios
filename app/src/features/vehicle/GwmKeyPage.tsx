@@ -59,6 +59,32 @@ function shareStatusText(status: number | null): string {
   return '状态未知';
 }
 
+function PairCodePrompt({ code, at }: { code: string; at: number }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    const remaining = at + 60_000 - Date.now();
+    if (!node || remaining <= 0 || remaining > 60_000 || !/^[0-9]{6}$/.test(code)) return;
+    node.showModal();
+    const closeIfExpired = () => { if (Date.now() >= at + 60_000) node.close(); };
+    const timer = setTimeout(() => node.close(), remaining);
+    document.addEventListener('visibilitychange', closeIfExpired);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', closeIfExpired);
+      node.close();
+    };
+  }, [at, code]);
+  return <dialog ref={dialog} className="gwm-pair-dialog" aria-label="蓝牙配对码">
+    <div className="gwm-paircode-card">
+      <b>6 位蓝牙配对码</b>
+      <div className="gwm-paircode-digits">{code}</div>
+      <small>本码由车辆 VIN 与广播随机数计算得出。请在 iOS 系统弹出的「蓝牙配对请求」中输入。此窗口仅展示 60 秒。</small>
+      <button className="btn secondary" onClick={() => dialog.current?.close()}>关闭</button>
+    </div>
+  </dialog>;
+}
+
 export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin, displayName, onLogin }: Props = {}) {
   const [logExportMsg, setLogExportMsg] = useState('');
   const snapshot = useSyncExternalStore(gwmKeySession.subscribe, gwmKeySession.getSnapshot);
@@ -125,6 +151,13 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
     return () => { off(); clearTimeout(timer); };
   }, [logged, propVin]);
 
+  useEffect(() => {
+    setManualKeyId('');
+    setSelectedKeyId('');
+    setConfirmAction(null);
+    if (!logged) lastAutoVin.current = '';
+  }, [effectiveVin, logged]);
+
   // Auto-load Bluetooth cloud config once logged in and a VIN is chosen.
   useEffect(() => {
     if (!logged || !effectiveVin) return;
@@ -139,12 +172,12 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   // Keep selected keyId in sync with overview's suggestion.
   useEffect(() => {
     const ov = cloudState.overview;
-    if (!ov) return;
+    if (!logged || !ov || ov.vin !== effectiveVin) return;
     setSelectedKeyId(prev => {
       if (prev && ov.keys.some(k => k.keyId === prev)) return prev;
       return ov.suggestedKeyId || (ov.keys[0]?.keyId ?? '');
     });
-  }, [cloudState.overview]);
+  }, [cloudState.overview, effectiveVin, logged]);
 
   function chooseVehicle(nextVin: string) {
     lastAutoVin.current = '';
@@ -173,7 +206,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   function doProvision() {
     const keyId = manualKeyId.trim() || selectedKeyId;
     void bleCloud.provision(effectiveVin, keyId)
-      .then(() => notify('云端蓝牙钥匙配置下发流程已执行完成'))
+      .then(result => notify(result.ok ? '已完成云端配置同步，车端认证状态请单独核对' : '部分步骤失败，请查看下方详情'))
       .catch(() => notify(bleCloud.getSnapshot().error || '下发失败'));
   }
 
@@ -211,7 +244,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
     notify(ok ? `已下发 ${label} 指令，等待车端应答` : `未发送：${keyAuthenticated ? '指令不受支持' : '蓝牙钥匙会话尚未完成车端认证'}`);
   }
 
-  const ov = cloudState.overview;
+  const ov = logged && cloudState.overview?.vin === effectiveVin ? cloudState.overview : null;
   const cfg = ov?.config ?? null;
   const busy = cloudState.busy !== null;
   const targetVehicle = cars.find(v => v.vin === effectiveVin);
@@ -226,6 +259,8 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   const sortedDevices = [...devices].sort((a, b) => deviceRank(a.name) - deviceRank(b.name) || (b.rssi ?? -200) - (a.rssi ?? -200));
 
   return <div className="gwm-key-sections">
+      {connected && !keyAuthenticated && snapshot.pairCode && snapshot.pairCodeAt ?
+        <PairCodePrompt key={snapshot.pairCodeAt} code={snapshot.pairCode} at={snapshot.pairCodeAt} /> : null}
       <section className="gwm-overview" aria-labelledby="gwm-vehicle-title">
         <div className="gwm-overview-head">
           <div><span className="gwm-eyebrow">{effectiveVin ? `VIN 尾号 ${effectiveVin.slice(-4)} · 蓝牙钥匙` : '蓝牙钥匙'}</span>
@@ -268,7 +303,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
               </button>
             </div>
 
-            {cloudState.error && <Hint kind="err" icon="alert">{cloudState.error}</Hint>}
+            {cloudState.error && cloudState.error !== ov?.keysError && <Hint kind="err" icon="alert">{cloudState.error}</Hint>}
             {cloudState.message && !cloudState.error && <Hint icon="info">{cloudState.message}</Hint>}
             {localNotice && <Hint icon="info">{localNotice}</Hint>}
 
@@ -278,18 +313,24 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
               <div><span>无钥匙权限</span><b><i className={'pill ' + flagTone(cfg?.keylessPermission)}>{cfg ? flagText(cfg.keylessPermission) : '未知'}</i></b></div>
               <div><span>有效期至</span><b className="gwm-small-b">{cfg?.endTime ? formatTime(cfg.endTime) : '—'}</b></div>
             </div>
-            {ov?.configError && <p className="gwm-muted">配置查询：{ov.configError}</p>}
+            {ov?.configError && <p className="gwm-muted">配置查询 · {ov.configError}</p>}
 
             <div className="gwm-sub-block">
               <div className="gwm-sub-title">钥匙编号（keyId）</div>
-              {ov && (ov.keys.length > 0 || (ov.keyCandidates?.length ?? 0) > 0) ? <label className="gwm-field">
-                <span>选择钥匙 keyId（共 {ov.keys.length + (ov.keyCandidates?.length ?? 0)} 项）</span>
+              {ov && ov.keys.length > 0 ? <label className="gwm-field">
+                <span>选择钥匙 keyId（共 {ov.keys.length} 项）</span>
                 <select value={selectedKeyId} onChange={e => { setSelectedKeyId(e.target.value); setManualKeyId(''); }}>
                   {ov.keys.map(k => <option key={k.keyId} value={k.keyId}>数字钥匙尾号 {k.keyTail}{k.keyType != null ? ` · 类型 ${k.keyType}` : ''}{k.statusInServer != null ? ` · 状态 ${k.statusInServer}` : ''}</option>)}
-                  {(ov.keyCandidates ?? []).filter(c => !ov.keys.some(dk => dk.keyId === c.keyId)).map(c => <option key={c.keyId} value={c.keyId}>{c.label} · 尾号 {c.keyTail || c.keyId.slice(-4)}</option>)}
                 </select>
-              </label> : <p className="gwm-muted">{ov?.keysHint ? <><span>{ov.keysHint}</span>{ov.keysError && <><br /><small style={{ opacity: 0.7 }}>{ov.keysError}</small></>}</> : (ov?.keysError ? `数字钥匙列表读取失败：${ov.keysError}` : '当前账号未返回数字钥匙列表项，可手动输入钥匙 keyId。')}</p>}
-              {ov?.keysHint && ov.keyCandidates && ov.keyCandidates.length > 0 && <p className="gwm-muted" style={{ fontSize: 11.5 }}>{ov.keysHint}</p>}
+              </label> : ov && !ov.keysError ? <p className="gwm-muted">未返回本机可选择的数字钥匙。</p> : null}
+              {ov?.keysError && <p className="gwm-muted" role="status">数字钥匙列表 · {ov.keysError}</p>}
+              {ov?.keysErrorCode === '551110' &&
+                <button type="button" className="btn secondary sm" disabled={busy}
+                  onClick={() => void bleCloud.retryKeyList(effectiveVin).catch(() => {})}>
+                  {cloudState.busy === '刷新钥匙编号' ? '正在刷新…' : '仅重试钥匙编号查询'}
+                </button>}
+              {ov?.keysHint && <p className="gwm-muted">{ov.keysHint}</p>}
+              {ov?.outgoingShares.some(item => item.keyTail) && <p className="gwm-muted">分享记录中的编号属于接收方，仅在下方显示尾号。请勿用它绑定本机。</p>}
               <label className="gwm-field"><span>手动指定 keyId（优先于下拉选择）</span>
                 <input type="text" value={manualKeyId} placeholder={selectedKeyId ? `当前选择：…${selectedKeyId.slice(-4)}` : '输入蓝牙钥匙 keyId'} autoCapitalize="off" autoCorrect="off"
                   onChange={e => setManualKeyId(e.target.value)} />
@@ -298,7 +339,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
                 <Icon name="key" size={16} />{cloudState.busy === '一键下发蓝牙配置' ? '正在下发蓝牙配置…' : '一键下发蓝牙配置到云端与车端'}
               </button>
               <p className="gwm-muted">下发内容：① POST 同步 keyId+vin 到车辆蓝牙钥匙记录 → ② 同步钥匙下载状态到车端 → ③ 回读配置验证。</p>
-              {cloudState.provision && <ol className="gwm-step-list">
+              {cloudState.provision?.vin === effectiveVin && <ol className="gwm-step-list">
                 {cloudState.provision.steps.map(step => <li key={step.id} className={step.ok ? 'ok' : 'bad'}>
                   <b>{step.ok ? '✓' : '✕'} {step.label}</b><small>{step.message}</small>
                 </li>)}
@@ -315,11 +356,11 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
 
             <div className="gwm-sub-block">
               <div className="gwm-sub-title">他人分享给我的蓝牙权限</div>
-              {ov?.incomingShares.length ? ov.incomingShares.map(item => <div className="gwm-share-card" key={item.shareId || item.userId}>
+              {ov?.incomingError ? <p className="gwm-muted">分享查询失败 · {ov.incomingError}</p> : ov?.incomingShares.length ? ov.incomingShares.map(item => <div className="gwm-share-card" key={item.shareId || item.userId}>
                 <div><b>{item.mobileMasked || item.userId.slice(-6) || '分享用户'}</b><span className="pill">{shareStatusText(item.shareStatus)}</span></div>
                 <small>蓝牙控车：{item.control ? '开启' : '关闭'} · 蓝牙感应：{item.induction ? '开启' : '关闭'} · 无钥匙：{item.keyless ? '开启' : '关闭'}</small>
                 <small>有效期：{formatTime(item.endTime)}</small>
-              </div>) : <p className="gwm-muted">暂未有其他账号分享给当前账号的蓝牙钥匙权限。</p>}
+              </div>) : ov ? <p className="gwm-muted">没有收到蓝牙钥匙分享。</p> : null}
             </div>
 
             <div className="gwm-sub-block">
@@ -367,10 +408,12 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
                 {confirmAction === 'shareAdd' ? '再次点击确认下发给该手机号' : '下发蓝牙权限配置到该手机号'}
               </button>
 
+              {ov?.outgoingError && <p className="gwm-muted">已分享权限查询失败 · {ov.outgoingError}</p>}
               {ov && ov.outgoingShares.length > 0 && <div className="gwm-out-share">
                 <div className="gwm-sub-title">我已分享出去的权限（{ov.outgoingShares.length}）</div>
                 {ov.outgoingShares.map(item => <div className="gwm-share-card" key={item.shareId || item.userId}>
                   <div><b>{item.mobileMasked}</b><span className="pill">{shareStatusText(item.shareStatus)}</span></div>
+                  {item.keyTail && <small>对方的钥匙尾号 {item.keyTail} · 仅供核对</small>}
                   <small>控车 {item.control ? '开' : '关'} · 感应 {item.induction ? '开' : '关'} · 无钥匙 {item.keyless ? '开' : '关'} · 至 {formatTime(item.endTime)}</small>
                   <div className="gwm-key-actions">
                     <button type="button" className="btn secondary sm" disabled={busy} onClick={() => doShareOp(item, 'modify')}>开启蓝牙控车并同步</button>
@@ -387,14 +430,8 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
       </Section>
 
       <Section title="蓝牙钥匙连接" className="gwm-ble-sec">
-          {(snapshot as { pairCode?: string; pairCodeAt?: number }).pairCode ? (
-            <div className="gwm-paircode-card" role="status">
-              <div className="gwm-eyebrow">已计算 6 位配对码（请填入系统配对弹窗）</div>
-              <div className="gwm-paircode-digits">{((snapshot as { pairCode?: string }).pairCode || '').split('').join(' ')}</div>
-              <small>收到时间：{(snapshot as { pairCodeAt?: number }).pairCodeAt ? new Date((snapshot as { pairCodeAt?: number }).pairCodeAt!).toLocaleTimeString('zh-CN') : '刚刚'}</small>
-              {Date.now() - ((snapshot as { pairCodeAt?: number }).pairCodeAt || 0) > 60_000 && <small className="gwm-paircode-warn">已超过 1 分钟：配对码每次连接都会变化，此码可能已失效，请重新触发配对后再看新码。</small>}
-            </div>
-          ) : null}
+        {connected && !keyAuthenticated && !snapshot.pairCode &&
+          <p className="gwm-muted" role="status">尚未算出 6 位配对码：需本车 VIN 与钥匙广播中的随机数（标记 06 FF）。若广播未携带随机数，请以车端或官方 App 提示为准。</p>}
         <div className="gwm-status-line"><span className="gwm-status-icon"><Icon name="bluetooth" size={20} /></span>
           <div><b>{snapshot.targetName || device?.name || '附近蓝牙钥匙'}</b><small>{status.text} · MTU {mtu}</small></div>
           <span className={'pill ' + (keyAuthenticated ? 'green' : channelReady ? 'warn' : '')}>{channelReady ? 'fff2 已订阅' : connected ? '已连接' : '未连接'}</span></div>
@@ -404,8 +441,8 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
         {mode !== 'native' && <Hint kind="warn" icon="alert">请在手机安装版 App 中使用蓝牙钥匙功能。</Hint>}
           <details className="gwm-material-details">
             <summary>首次配对要输入 6 位配对码怎么办？</summary>
-            <p className="gwm-muted">配对码由本机根据 VIN + 车端广播随机数本地计算（Ingeek「CalculateByVin」算法），点「连接」后自动算出并显示在上方卡片，无需等待车端明文下发。把它填入 iOS 系统「蓝牙配对请求」弹窗即可完成配对。</p>
-            <p className="gwm-muted">提示：配对码依赖 17 位 VIN 和车端广播里的随机数，每次连接可能不同。iOS 系统蓝牙配对是「一次绑定长期有效」，配对成功后再次连接通常不再弹框。</p>
+            <p className="gwm-muted">配对码由车辆 VIN 与钥匙广播中的随机数本地计算得出（MD5(MD5(VIN)) 与随机数异或后取 24 位对 1000000 取模）。连接时若拿到广播随机数会自动弹出。</p>
+            <p className="gwm-muted">官方 App 的钥匙认证不会自动转移到本应用。完成系统配对后，车端 AUTH/SESSION 认证还需要 Ingeek 安全引擎生成的材料：可在下方导入认证材料，或先用官方 App 激活钥匙后再试。</p>
           </details>
         <div className="gwm-key-actions">
           {phase === 'scanning' ? <button type="button" className="btn secondary gwm-main-btn" onClick={() => void gwmKeySession.stopScan()}>停止扫描</button> :
@@ -478,7 +515,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
           <div><dt>服务器身份</dt><dd>官方包名 {account.reportedPackage || 'com.gwm.fusion'} · 版本 {account.reportedVersion || '2.2.3'}(2230) · 官方证书指纹与签名算法（本机安装包名不变）</dd></div>
           <div><dt>云端配置下发</dt><dd>已接入（登录后读取/绑定 keyId/同步下载状态/手机号蓝牙权限分享，签名请求走官方网关）</dd></div>
           <div><dt>BLE 协议通道</dt><dd>已接入（0000fff0 服务、fff1 写队列、fff2 CCCD 订阅、分包重组与 6 字节应答头解析）</dd></div>
-          <div><dt>钥匙会话认证</dt><dd>{keyAuthenticated ? '车端认证已通过' : '需有效 Ingeek AUTH/SESSION 密文（由官方安全引擎生成，可导入材料或先用官方 App 激活钥匙）'}</dd></div>
+          <div><dt>钥匙会话认证</dt><dd>{keyAuthenticated ? '车端认证已通过' : '需有效 Ingeek AUTH/SESSION 密文（由官方安全引擎生成，可在下方导入认证材料，或先用官方 App 激活钥匙）'}</dd></div>
         </dl>
       </Section>
   </div>;

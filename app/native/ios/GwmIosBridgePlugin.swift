@@ -54,10 +54,6 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             let text = item["text"] as? String ?? ""
             extra.append("BLE [\(dir)] \(text)")
         }
-        extra.append("---------------- BLE fff2/ffe1 原始接收字节流（hex） ----------------")
-        let raws = (snap["rawRxLog"] as? [String]) ?? []
-        if raws.isEmpty { extra.append("（本次会话尚未收到 BLE 原始字节）") }
-        extra.append(contentsOf: raws)
         return header + "\n" + lines.joined(separator: "\n") + "\n" + extra.joined(separator: "\n")
     }
 
@@ -153,13 +149,18 @@ final class GwmIosBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             do {
                 self.appendLog("CLOUD → \(action) 开始执行")
                 let data = try task()
-                self.appendLog("CLOUD ✔ \(action) 成功")
+                if let overview = data as? [String: Any], action == "bleKeyOverview" {
+                    let failed = ["configError", "keysError", "incomingError", "outgoingError"].filter { overview[$0] != nil }
+                    self.appendLog(failed.isEmpty ? "CLOUD ✔ \(action) 成功" : "CLOUD \(action) 部分失败 \(failed.joined(separator: ","))")
+                } else {
+                    self.appendLog("CLOUD ✔ \(action) 成功")
+                }
                 self.emitCloud(action: action, ok: true, data: data, error: nil, code: nil)
             } catch let e as GwmCloudException {
-                self.appendLog("CLOUD ✘ \(action) 失败 code=\(e.code) error=\(e.message)")
+                self.appendLog("CLOUD ✘ \(action) 失败 code=\(e.code.allSatisfy({ $0.isNumber }) ? e.code : "-")")
                 self.emitCloud(action: action, ok: false, data: nil, error: e.message, code: e.code)
             } catch {
-                self.appendLog("CLOUD ✘ \(action) 异常 error=\(error.localizedDescription)")
+                self.appendLog("CLOUD ✘ \(action) 异常")
                 self.emitCloud(action: action, ok: false, data: nil, error: error.localizedDescription, code: nil)
             }
         }
