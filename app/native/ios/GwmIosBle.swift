@@ -807,42 +807,6 @@ final class GwmIosBle: NSObject {
         return data
     }
 
-    /// Compute the 6-digit pairing code from the VIN and the 4-byte random carried in the
-    /// vehicle BLE advertisement (marker `06 FF`). Mirrors the Ingeek SDK "CalculateByVin" path
-    /// (com.ingeek.key.internal.components.c.i.d.O00000o / O00000o0):
-    ///   df   = first 4 bytes of MD5(MD5(VIN).digest).digest   (derivation factor)
-    ///   code = ((df[1]<<16) | (df[2]<<8) | df[3]) ^ random24  mod 1_000_000
-    ///   if code < 100_000 { code += 100_000 }                 (pad to a 6-digit number)
-    static func pairingCode(vin: String, random: Data) -> String? {
-        guard random.count >= 4, vin.count == 17 else { return nil }
-        let vinUpper = vin.uppercased()
-        // df = MD5(MD5(VIN).digest).digest (first 4 bytes), matching the Ingeek "CalculateByVin"
-        // chain: md5(vin) -> digest bytes -> md5(those bytes) -> digest bytes -> first 4 bytes.
-        guard let d1 = unhex(GwmCrypto.md5Hex(vinUpper)),
-              let d2 = unhex(GwmCrypto.md5Hex(d1)), d2.count >= 4 else { return nil }
-        let df = [UInt8](d2.prefix(4))
-        let rnd = [UInt8](random.prefix(4))
-        // Skip byte 0, combine bytes 1..3 as a 24-bit big-endian value.
-        let df24 = (Int(df[1]) << 16) | (Int(df[2]) << 8) | Int(df[3])
-        let rnd24 = (Int(rnd[1]) << 16) | (Int(rnd[2]) << 8) | Int(rnd[3])
-        var code = (df24 ^ rnd24) % 1_000_000
-        if code < 100_000 { code += 100_000 }
-        return String(format: "%06d", code)
-    }
-
-    /// Extract the 4-byte pairing random from raw advertisement bytes. The SDK searches for the
-    /// marker `06 ff` and takes the next 4 bytes (big-endian).
-    static func pairingRandom(fromAdvertisement bytes: Data) -> Data? {
-        let b = [UInt8](bytes)
-        guard b.count >= 6 else { return nil }
-        for i in 0...(b.count - 6) {
-            if b[i] == 0x06 && b[i + 1] == 0xff {
-                return Data(b[(i + 2)..<(i + 6)])
-            }
-        }
-        return nil
-    }
-
     static func actionCode(_ action: String) -> Int {
         switch action.trimmingCharacters(in: .whitespaces) {
         case "lock", "闭锁", "锁车": return 1
