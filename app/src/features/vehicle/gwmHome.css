@@ -195,3 +195,7 @@ html[data-theme="dark"] .gwm-dashboard .gwm-sync {
   border: 1px solid rgba(138, 192, 250, .3); text-shadow: none;
 }
 html[data-theme="dark"] .gwm-dashboard .act-label { color: var(--text); }
+
+.fuel-fetch { display: block; text-align: left; color: var(--text2); }
+.fuel-fetch > div { display: flex; justify-content: space-between; align-items: baseline; padding: 3px 0; }
+.fuel-fetch .fuel-fetch-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text1); border-bottom: 1px solid var(--line, rgba(128,128,128,.2)); padding-bottom: 6px; margin-bottom: 4px; }

@@ -37,6 +37,12 @@ export function FuelStats({ name, live, points }: { name: string; live?: Reading
       <strong>{live ? observed.average?.toFixed(1) ?? '—' : average}</strong> L/100 km
       <footer>本周耗油约 {live ? observed.used?.toFixed(1) ?? '—' : refilled ? '—' : used.toFixed(1)} L</footer>
     </section>
+    <section className="fuel-fetch card" aria-label="获取信息">
+      <div className="fuel-fetch-head"><Icon name="cache" size={18} />获取信息</div>
+      <div><span>本次获取时间</span><b>{(live ?? sample).updated || '—'}</b></div>
+      <div><span>获取油量</span><b>{(live ?? sample).fuel ?? '—'} L</b></div>
+      <div><span>获取行驶总里程</span><b>{(live ?? sample).km != null ? Number((live ?? sample).km).toLocaleString('zh-CN') : '—'} km</b></div>
+    </section>
     <section className="fuel-totals card">
       <div>本周行程<span><b>{live ? observed.km ?? '—' : distance}</b> km</span></div>
       <div>本月行驶<span><b>{live ? observed.month ?? '—' : sample.km - monthStart.km}</b> km</span></div>
