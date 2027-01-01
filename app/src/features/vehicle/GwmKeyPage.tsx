@@ -3,10 +3,7 @@ import { AppBar, Hint, Section, Switch } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/Icon';
 import { gwmCloudVehicles, onGwmCloudEvent, readGwmSession } from '../account/gwmAccount';
 import { gwmKeySession, type GwmPhase } from './gwmKeySession';
-import {
-  bleCloud, buildShareFlags, flagText, flagTone, formatTime, validPhone,
-  type BleShareItem, type ShareFlagsInput,
-} from './gwmBleCloud';
+import { bleCloud, flagText, flagTone, formatTime } from './gwmBleCloud';
 import type { Readings } from './gwmReadings';
 import { exportGwmLogs } from './gwmIosBridge';
 import './gwmKey.css';
@@ -50,13 +47,6 @@ function nativeExtra(): {
   keyAutoReconnect?: () => void;
 } | undefined {
   return (window as unknown as { GwmNative?: Record<string, never> }).GwmNative as ReturnType<typeof nativeExtra>;
-}
-
-function shareStatusText(status: number | null): string {
-  if (status === 1) return '生效中';
-  if (status === 0) return '待接受';
-  if (status === 2) return '已失效/已拒绝';
-  return '状态未知';
 }
 
 function PairCodePrompt({ code, at }: { code: string; at: number }) {
@@ -107,13 +97,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   const [confirmAction, setConfirmAction] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState('');
 
-  // Share form state
-  const [phone, setPhone] = useState('');
-  const [days, setDays] = useState(30);
-  const [flags, setFlags] = useState<ShareFlagsInput>({
-    bluetoothControl: true, bluetoothInduction: false, keylessEntry: false,
-    remoteControl: true, gps: false, days: 30,
-  });
+  // securityToken 导入（云端写操作签名头用）
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
   const [showMaterial, setShowMaterial] = useState(false);
@@ -215,23 +199,6 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
     void bleCloud.revokeKey(effectiveVin).then(() => notify('注销请求已发送')).catch(() => {});
   }
 
-  function doLookup() {
-    if (!validPhone(phone)) { notify('请输入 11 位手机号'); return; }
-    void bleCloud.lookupUser(effectiveVin, phone).catch(() => {});
-  }
-
-  function doShareAdd() {
-    if (!askConfirm('shareAdd')) return;
-    const payload = buildShareFlags({ ...flags, days });
-    void bleCloud.shareAdd(effectiveVin, phone, payload).then(() => notify('蓝牙权限下发成功')).catch(() => {});
-  }
-
-  function doShareOp(item: BleShareItem, op: string) {
-    const key = `share-${op}-${item.shareId}`;
-    if (op !== 'modify' && !askConfirm(key)) return;
-    void bleCloud.shareOperation(effectiveVin, op, item).then(() => notify('分享配置已提交')).catch(() => {});
-  }
-
   function doImportToken(clear = false) {
     void bleCloud.setSecurityToken(clear ? '' : tokenInput)
       .then(has => { if (!clear) setTokenInput(''); notify(has ? 'securityToken 已保存' : '已清除 securityToken'); })
@@ -259,7 +226,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   const sortedDevices = [...devices].sort((a, b) => deviceRank(a.name) - deviceRank(b.name) || (b.rssi ?? -200) - (a.rssi ?? -200));
 
   return <div className="gwm-key-sections">
-      {connected && !keyAuthenticated && snapshot.pairCode && snapshot.pairCodeAt ?
+      {(phase === 'connecting' || connected) && !keyAuthenticated && snapshot.pairCode && snapshot.pairCodeAt ?
         <PairCodePrompt key={snapshot.pairCodeAt} code={snapshot.pairCode} at={snapshot.pairCodeAt} /> : null}
       <section className="gwm-overview" aria-labelledby="gwm-vehicle-title">
         <div className="gwm-overview-head">
@@ -282,7 +249,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
 
       <Section title="云端蓝牙钥匙配置" className="gwm-account-sec">
         <div className="gwm-status-line"><span className="gwm-status-icon"><Icon name="shield" size={20} /></span>
-          <div><b>长城账号云端下发</b><small>{logged ? '登录后可读取并下发蓝牙钥匙与蓝牙权限配置' : '登录长城账号后直接下发蓝牙相关配置'}</small></div>
+          <div><b>长城账号云端下发</b><small>{logged ? '登录后可读取并下发蓝牙钥匙配置' : '登录长城账号后下发蓝牙钥匙配置'}</small></div>
           {logged ? <span className="pill green">已登录</span> :
             <button type="button" className="btn accent gwm-inline-btn" onClick={onLogin}>{onLogin ? '去登录' : '未登录'}</button>}
         </div>
@@ -330,7 +297,6 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
                   {cloudState.busy === '刷新钥匙编号' ? '正在刷新…' : '仅重试钥匙编号查询'}
                 </button>}
               {ov?.keysHint && <p className="gwm-muted">{ov.keysHint}</p>}
-              {ov?.outgoingShares.some(item => item.keyTail) && <p className="gwm-muted">分享记录中的编号属于接收方，仅在下方显示尾号。请勿用它绑定本机。</p>}
               <label className="gwm-field"><span>手动指定 keyId（优先于下拉选择）</span>
                 <input type="text" value={manualKeyId} placeholder={selectedKeyId ? `当前选择：…${selectedKeyId.slice(-4)}` : '输入蓝牙钥匙 keyId'} autoCapitalize="off" autoCorrect="off"
                   onChange={e => setManualKeyId(e.target.value)} />
@@ -354,46 +320,10 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
               </div>
             </div>
 
-            <div className="gwm-sub-block">
-              <div className="gwm-sub-title">他人分享给我的蓝牙权限</div>
-              {ov?.incomingError ? <p className="gwm-muted">分享查询失败 · {ov.incomingError}</p> : ov?.incomingShares.length ? ov.incomingShares.map(item => <div className="gwm-share-card" key={item.shareId || item.userId}>
-                <div><b>{item.mobileMasked || item.userId.slice(-6) || '分享用户'}</b><span className="pill">{shareStatusText(item.shareStatus)}</span></div>
-                <small>蓝牙控车：{item.control ? '开启' : '关闭'} · 蓝牙感应：{item.induction ? '开启' : '关闭'} · 无钥匙：{item.keyless ? '开启' : '关闭'}</small>
-                <small>有效期：{formatTime(item.endTime)}</small>
-              </div>) : ov ? <p className="gwm-muted">没有收到蓝牙钥匙分享。</p> : null}
-            </div>
-
-            <div className="gwm-sub-block">
-              <div className="gwm-sub-title">下发蓝牙权限给指定手机号</div>
-              <label className="gwm-field"><span>对方 GWM App 手机号</span>
-                <div className="gwm-input-row">
-                  <input type="tel" inputMode="numeric" maxLength={11} value={phone} placeholder="11 位手机号" onChange={e => setPhone(e.target.value.replace(/\D/g, ''))} />
-                  <button type="button" className="btn secondary" disabled={busy || !validPhone(phone)} onClick={doLookup}>{cloudState.busy === '查询手机号账号' ? '查询中' : '查账号'}</button>
-                </div>
-              </label>
-              {cloudState.lastLookup && <p className="gwm-muted">{cloudState.lastLookup.found ? `账号存在（标识尾号 ${cloudState.lastLookup.userId.slice(-4)}）` : '未查到该手机号对应的账号'}</p>}
-              <div className="gwm-switch-grid">
-                {([
-                  ['bluetoothControl', '蓝牙控车'],
-                  ['bluetoothInduction', '蓝牙感应'],
-                  ['keylessEntry', '无钥匙进入'],
-                  ['remoteControl', '远程控制'],
-                  ['gps', '位置服务'],
-                ] as const).map(([key, label]) => <div className="gwm-switch-item" key={key}>
-                  <span>{label}</span>
-                  <Switch checked={flags[key]} action={() => setFlags(f => ({ ...f, [key]: !f[key] }))} label={label} />
-                </div>)}
-              </div>
-              <label className="gwm-field"><span>权限有效期</span>
-                <select value={days} onChange={e => setDays(Number(e.target.value))}>
-                  <option value={7}>7 天</option>
-                  <option value={30}>30 天</option>
-                  <option value={365}>1 年</option>
-                  <option value={0}>长期（10 年）</option>
-                </select>
-              </label>
+              <div className="gwm-sub-block">
+              <div className="gwm-sub-title">安全凭证（securityToken）</div>
               <div className="gwm-token-bar">
-                <span>{cloudState.hasSecurityToken || account.hasSecurityToken ? '已导入 securityToken' : '分享写操作需要 securityToken'}</span>
+                <span>{cloudState.hasSecurityToken || account.hasSecurityToken ? '已导入 securityToken' : '云端写操作需要 securityToken'}</span>
                 <button type="button" className="gwm-text-btn" onClick={() => setShowTokenForm(v => !v)}>{showTokenForm ? '收起' : (cloudState.hasSecurityToken || account.hasSecurityToken ? '更换' : '导入')}</button>
               </div>
               {showTokenForm && <div className="gwm-material-box">
@@ -404,33 +334,14 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
                   <button type="button" className="btn secondary gwm-main-btn" disabled={busy} onClick={() => doImportToken(true)}>清除</button>
                 </div>
               </div>}
-              <button type="button" className={'btn gwm-full-btn ' + (confirmAction === 'shareAdd' ? 'danger' : 'accent')} disabled={busy || !validPhone(phone)} onClick={doShareAdd}>
-                {confirmAction === 'shareAdd' ? '再次点击确认下发给该手机号' : '下发蓝牙权限配置到该手机号'}
-              </button>
-
-              {ov?.outgoingError && <p className="gwm-muted">已分享权限查询失败 · {ov.outgoingError}</p>}
-              {ov && ov.outgoingShares.length > 0 && <div className="gwm-out-share">
-                <div className="gwm-sub-title">我已分享出去的权限（{ov.outgoingShares.length}）</div>
-                {ov.outgoingShares.map(item => <div className="gwm-share-card" key={item.shareId || item.userId}>
-                  <div><b>{item.mobileMasked}</b><span className="pill">{shareStatusText(item.shareStatus)}</span></div>
-                  {item.keyTail && <small>对方的钥匙尾号 {item.keyTail} · 仅供核对</small>}
-                  <small>控车 {item.control ? '开' : '关'} · 感应 {item.induction ? '开' : '关'} · 无钥匙 {item.keyless ? '开' : '关'} · 至 {formatTime(item.endTime)}</small>
-                  <div className="gwm-key-actions">
-                    <button type="button" className="btn secondary sm" disabled={busy} onClick={() => doShareOp(item, 'modify')}>开启蓝牙控车并同步</button>
-                    <button type="button" className="btn ghost sm" disabled={busy} onClick={() => doShareOp(item, 'cancel')}>
-                      {confirmAction === `share-cancel-${item.shareId}` ? '确认收回权限' : '收回权限'}
-                    </button>
-                  </div>
-                </div>)}
-              </div>}
             </div>
           </>}
         </div>}
-        {!logged && <p className="gwm-muted">登录后会自动拉取蓝牙控车/感应/无钥匙开关、数字钥匙列表与分享记录；不会使用模拟数据。</p>}
+        {!logged && <p className="gwm-muted">登录后会自动拉取蓝牙控车/感应/无钥匙开关与数字钥匙列表；不会使用模拟数据。</p>}
       </Section>
 
       <Section title="蓝牙钥匙连接" className="gwm-ble-sec">
-        {connected && !keyAuthenticated && !snapshot.pairCode &&
+        {(phase === 'connecting' || connected) && !keyAuthenticated && !snapshot.pairCode &&
           <p className="gwm-muted" role="status">尚未算出 6 位配对码：需本车 VIN 与钥匙广播中的随机数（标记 06 FF）。若广播未携带随机数，请以车端或官方 App 提示为准。</p>}
         <div className="gwm-status-line"><span className="gwm-status-icon"><Icon name="bluetooth" size={20} /></span>
           <div><b>{snapshot.targetName || device?.name || '附近蓝牙钥匙'}</b><small>{status.text} · MTU {mtu}</small></div>
@@ -513,7 +424,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
       <Section title="当前接入状态" className="gwm-info-sec">
         <dl className="gwm-info-list">
           <div><dt>服务器身份</dt><dd>官方包名 {account.reportedPackage || 'com.gwm.fusion'} · 版本 {account.reportedVersion || '2.2.3'}(2230) · 官方证书指纹与签名算法（本机安装包名不变）</dd></div>
-          <div><dt>云端配置下发</dt><dd>已接入（登录后读取/绑定 keyId/同步下载状态/手机号蓝牙权限分享，签名请求走官方网关）</dd></div>
+          <div><dt>云端配置下发</dt><dd>已接入（登录后读取/绑定 keyId/同步下载状态，签名请求走官方网关）</dd></div>
           <div><dt>BLE 协议通道</dt><dd>已接入（0000fff0 服务、fff1 写队列、fff2 CCCD 订阅、分包重组与 6 字节应答头解析）</dd></div>
           <div><dt>钥匙会话认证</dt><dd>{keyAuthenticated ? '车端认证已通过' : '需有效 Ingeek AUTH/SESSION 密文（由官方安全引擎生成，可在下方导入认证材料，或先用官方 App 激活钥匙）'}</dd></div>
         </dl>

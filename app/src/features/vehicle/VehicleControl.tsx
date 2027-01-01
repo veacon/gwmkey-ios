@@ -7,7 +7,7 @@ import { readSetting, saveSetting } from '../../data/localDatabase';
 import { allowsPreparationContent, planExpired, preparationContent, preparationKey } from '../../data/cloud/preparation';
 import type { PreparationPlan, PreparationPreset } from '../../data/cloud/preparation';
 import { Icon } from '../../ui/Icon';
-import { AppBar, Row, Section, Sheet } from '../../ui/components';
+import { AppBar, Row, Section, Sheet, Switch } from '../../ui/components';
 import { useModelContext } from '../context';
 import { ControlNotice } from './commands';
 import { VehicleShortcuts, useVehicleControls } from './controls';
@@ -25,8 +25,14 @@ export function VehicleControl({ close }: { close?: () => void }) {
     <ControlPanel key={panelKey} scope={scope} bluetooth={bluetooth} /></>;
 }
 
+const REMOTE_ENABLED_KEY = 'remote-control-enabled';
+
 function ControlPanel({ scope, bluetooth, close }: { scope: string; bluetooth: VehicleBluetooth; close?: () => void }) {
   const [panel, setPanel] = useState<'menu' | 'key'>('menu');
+  const [remoteOn, setRemoteOn] = useState(() => readSetting(REMOTE_ENABLED_KEY, false as boolean) === true);
+  useEffect(() => { saveSetting(REMOTE_ENABLED_KEY, remoteOn); }, [remoteOn]);
+  const remoteToggle = <Row icon="signal" title="远程控制" label="经官方云通道下发，默认关闭"
+    right={<Switch checked={remoteOn} action={() => setRemoteOn(v => !v)} label="远程控制开关" />} />;
   const queries = useQueryClient();
   const m = useModelContext();
   const cmd = useVehicleControls();
@@ -102,25 +108,33 @@ function ControlPanel({ scope, bluetooth, close }: { scope: string; bluetooth: V
     const count = plans?.filter(p => p.enable && !planExpired(p)).length;
     return <Sheet key="menu" title="车辆控制" showClose close={close} className="control-menu">
       <ControlNotice />
-      <SentryControl compact />
-      {presets}
-      <div className="control-menu-list">
-        <button type="button" aria-label="蓝牙钥匙" onClick={() => setPanel('key')}>
-          蓝牙钥匙<Icon name="chevron" size={16} /></button>
-        {m.cabin.action(361) && <button type="button" aria-label="预约备车" disabled={!!scheduleBlock} onClick={() => showSchedules(true)}>
-          预约备车<small>{scheduleBlock?.[0] ?? (count == null ? '' : count ? count + ' 条已开启' : '未开启')}</small><Icon name="chevron" size={16} /></button>}
-        {m.cabin.action(120) && <button type="button" disabled={!!cmd.reason('find')} onClick={cmd.find}>
-          鸣笛寻车<Icon name="chevron" size={16} /></button>}
-      </div>
-      <VehicleShortcuts compact />
+      {remoteToggle}
+      {remoteOn && <>
+        <SentryControl compact />
+        {presets}
+        <div className="control-menu-list">
+          <button type="button" aria-label="蓝牙钥匙" onClick={() => setPanel('key')}>
+            蓝牙钥匙<Icon name="chevron" size={16} /></button>
+          {m.cabin.action(361) && <button type="button" aria-label="预约备车" disabled={!!scheduleBlock} onClick={() => showSchedules(true)}>
+            预约备车<small>{scheduleBlock?.[0] ?? (count == null ? '' : count ? count + ' 条已开启' : '未开启')}</small><Icon name="chevron" size={16} /></button>}
+          {m.cabin.action(120) && <button type="button" disabled={!!cmd.reason('find')} onClick={cmd.find}>
+            鸣笛寻车<Icon name="chevron" size={16} /></button>}
+        </div>
+        <VehicleShortcuts compact />
+      </>}
+      {!remoteOn && <p className="muted">远程控制已关闭：哨兵、备车、寻车等云端指令已隐藏。蓝牙钥匙控车不受影响（钥匙已认证后可手动点按）。</p>}
     </Sheet>;
   }
   return <div className="page no-nav vehicle-controls">
     <ControlNotice />
+    <Section title="远程控制" className="remote-toggle-card">{remoteToggle}</Section>
     <BluetoothKeyCard key={String(bluetooth.keyLive)} bluetooth={bluetooth} scope={scope} />
-    <SentryControl />
-    {presets}
-    {m.cabin.action(361) && <Section className="schedule-entry"><Row icon="clock" title="预约备车" sub={scheduleBlock?.[0]} disabled={!!scheduleBlock} onClick={() => showSchedules(true)} /></Section>}
-    {editors}
+    {remoteOn && <>
+      <SentryControl />
+      {presets}
+      {m.cabin.action(361) && <Section className="schedule-entry"><Row icon="clock" title="预约备车" sub={scheduleBlock?.[0]} disabled={!!scheduleBlock} onClick={() => showSchedules(true)} /></Section>}
+      {editors}
+    </>}
+    {!remoteOn && <p className="muted">远程控制已关闭：哨兵、备车等云端指令已隐藏。蓝牙钥匙控车不受影响（钥匙已认证后可手动点按）。</p>}
   </div>;
 }

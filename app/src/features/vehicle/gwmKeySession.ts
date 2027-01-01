@@ -184,13 +184,14 @@ export class GwmKeySession {
   private update(patch: Partial<GwmKeySnapshot>) {
     const phase = patch.phase ?? this.snapshot.phase;
     const connected = phase === 'connected';
+    const pairing = phase === 'connecting' || connected;
     const next = { ...this.snapshot, ...patch };
     this.snapshot = {
       ...next,
       vehicle: UNKNOWN_GWM_VEHICLE,
       keyAuthenticated: connected && (next.keyAuthenticated && next.keyState === 'AUTHENTICATED'),
-      pairCode: connected && !next.keyAuthenticated ? next.pairCode : '',
-      pairCodeAt: connected && !next.keyAuthenticated ? next.pairCodeAt : 0,
+      pairCode: pairing && !next.keyAuthenticated ? next.pairCode : '',
+      pairCodeAt: pairing && !next.keyAuthenticated ? next.pairCodeAt : 0,
       keyState: connected ? next.keyState : 'WAITING_AUTHORIZATION',
       channelReady: connected && next.channelReady,
     };
