@@ -97,9 +97,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   const [confirmAction, setConfirmAction] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState('');
 
-  // securityToken 导入（云端写操作签名头用）
-  const [showTokenForm, setShowTokenForm] = useState(false);
-  const [tokenInput, setTokenInput] = useState('');
+  // 车端 BLE 认证材料（AUTH/SESSION hex）；云端 securityToken 仅用于分享写操作，已随分享模块移除
   const [showMaterial, setShowMaterial] = useState(false);
   const [authHex, setAuthHex] = useState('');
   const [sessionHex, setSessionHex] = useState('');
@@ -197,12 +195,6 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
   function doRevoke() {
     if (!askConfirm('revoke')) return;
     void bleCloud.revokeKey(effectiveVin).then(() => notify('注销请求已发送')).catch(() => {});
-  }
-
-  function doImportToken(clear = false) {
-    void bleCloud.setSecurityToken(clear ? '' : tokenInput)
-      .then(has => { if (!clear) setTokenInput(''); notify(has ? 'securityToken 已保存' : '已清除 securityToken'); })
-      .catch(() => {});
   }
 
   function doControl(label: string) {
@@ -320,21 +312,6 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
               </div>
             </div>
 
-              <div className="gwm-sub-block">
-              <div className="gwm-sub-title">安全凭证（securityToken）</div>
-              <div className="gwm-token-bar">
-                <span>{cloudState.hasSecurityToken || account.hasSecurityToken ? '已导入 securityToken' : '云端写操作需要 securityToken'}</span>
-                <button type="button" className="gwm-text-btn" onClick={() => setShowTokenForm(v => !v)}>{showTokenForm ? '收起' : (cloudState.hasSecurityToken || account.hasSecurityToken ? '更换' : '导入')}</button>
-              </div>
-              {showTokenForm && <div className="gwm-material-box">
-                <p className="gwm-muted">securityToken 是官方 App 经车主安全密码/指纹二次验证后签发的临时凭证（对应请求头 securityToken）。粘贴后使用 Android Keystore 加密存储。</p>
-                <label className="gwm-field"><input type="password" value={tokenInput} placeholder="粘贴 securityToken" onChange={e => setTokenInput(e.target.value)} /></label>
-                <div className="gwm-key-actions">
-                  <button type="button" className="btn accent gwm-main-btn" disabled={busy || !tokenInput.trim()} onClick={() => doImportToken(false)}>保存 token</button>
-                  <button type="button" className="btn secondary gwm-main-btn" disabled={busy} onClick={() => doImportToken(true)}>清除</button>
-                </div>
-              </div>}
-            </div>
           </>}
         </div>}
         {!logged && <p className="gwm-muted">登录后会自动拉取蓝牙控车/感应/无钥匙开关与数字钥匙列表；不会使用模拟数据。</p>}
@@ -366,7 +343,7 @@ export function GwmKeySections({ live, vin: propVin, cars: propCars, onChooseVin
           <button type="button" className="btn secondary gwm-main-btn" onClick={() => setShowMaterial(v => !v)}>{showMaterial ? '收起认证材料' : '认证材料'}</button>
         </div>}
         {showMaterial && <div className="gwm-material-box">
-          <p className="gwm-muted">导入外部已计算的 Ingeek 认证密文（AUTH 与 SESSION hex）后，状态机会先取车端随机数，再依次下发 BleAuth(2) 与 BleSession(3)，仅当车端返回 errCode=0 才判定认证通过。</p>
+          <p className="gwm-muted">导入外部已计算的 Ingeek 车端认证材料（AUTH 与 SESSION hex）后，状态机会先取车端随机数，再依次下发 BleAuth(2) 与 BleSession(3)，仅当车端返回 errCode=0 才判定认证通过。认证材料由设备私钥与 ECDH/HKDF 会话密钥生成，与云端安全凭证 securityToken 不是同一类凭证；后者仅用于云端分享写操作，本应用不含分享功能，无需导入。</p>
           <label className="gwm-field"><span>AUTH 密文 hex (可选)</span><input value={authHex} onChange={e => setAuthHex(e.target.value)} placeholder="例如 0011aabb…" autoCapitalize="off" /></label>
           <label className="gwm-field"><span>SESSION 会话密文 hex (可选)</span><input value={sessionHex} onChange={e => setSessionHex(e.target.value)} placeholder="例如 1122ccdd…" autoCapitalize="off" /></label>
           <div className="gwm-key-actions">
